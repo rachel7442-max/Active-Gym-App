@@ -1269,23 +1269,40 @@ async function doLogin(){
     keepSession(j);localStorage.removeItem('ag_skipLogin');afterLogin()}
   catch(e){err.textContent=/fetch|network/i.test(e.message)?'No internet connection, or the Supabase address in config.js is wrong.':/invalid login/i.test(e.message)?'Wrong email or password. Forgot it? Tap “Forgot password?” below.':/not confirmed/i.test(e.message)?'Please tap the link in the email from Supabase first.':e.message;
     btn.disabled=false;btn.textContent=ui.signup?'Create account':'Sign in'}}
-/* ---- forgot password: Supabase emails a link that opens the app with #access_token=…&type=recovery ---- */
+/* ---- forgot password: Supabase emails a 6-digit code (and/or a link that opens the app with #access_token=…&type=recovery) ---- */
 const appURL=()=>location.origin+location.pathname;
+const LOGO=`<div style="text-align:center;padding-top:36px"><img src="icon-192.png" alt="" style="width:84px;height:84px;border-radius:22px;box-shadow:0 2px 10px rgba(30,20,40,.1)">`;
 function pageForgot(){
-  return `<div style="text-align:center;padding-top:36px"><img src="icon-192.png" alt="" style="width:84px;height:84px;border-radius:22px;box-shadow:0 2px 10px rgba(30,20,40,.1)">
-   <h1 style="margin-top:18px">Forgot your password?</h1><div class="sub">Type your email. We'll send you a link to choose a new password.</div></div>
+  if(ui.fgSent)return `${LOGO}
+   <h1 style="margin-top:18px">Check your email</h1><div class="sub">We sent a code to <b>${esc(ui.lgEmail||'')}</b>. It can take a minute – look in Spam too.</div></div>
+   <label class="f">Code from the email</label><input id="fgCode" class="in" inputmode="numeric" autocomplete="one-time-code" maxlength="12" placeholder="123456" style="font-size:22px;letter-spacing:6px;text-align:center" onkeydown="if(event.key==='Enter')checkCode()">
+   <div id="fgMsg" class="badt" style="margin-top:12px;white-space:normal">${esc(ui.fgMsg||'')}</div>
+   <div class="btns"><button class="btn" id="fgBtn" onclick="checkCode()">Next</button></div>
+   <button class="addrow" style="justify-content:center;font-weight:500" onclick="ui.fgSent=false;ui.fgMsg='';render()">Send a new code</button>
+   <button class="addrow" style="justify-content:center" onclick="ui.forgot=false;ui.fgSent=false;ui.fgMsg='';render()">Back to sign in</button>`;
+  return `${LOGO}
+   <h1 style="margin-top:18px">Forgot your password?</h1><div class="sub">Type your email. We'll send you a code to choose a new password.</div></div>
    <label class="f">Email</label><input id="fgEmail" type="email" class="in" autocomplete="email" value="${esc(ui.lgEmail||'')}" onkeydown="if(event.key==='Enter')sendReset()">
    <div id="fgMsg" class="badt" style="margin-top:12px;white-space:normal">${esc(ui.fgMsg||'')}</div>
-   <div class="btns"><button class="btn" id="fgBtn" onclick="sendReset()">Send reset link</button></div>
+   <div class="btns"><button class="btn" id="fgBtn" onclick="sendReset()">Send code</button></div>
    <button class="addrow" style="justify-content:center" onclick="ui.forgot=false;ui.fgMsg='';render()">Back to sign in</button>`}
 async function sendReset(){
   const email=$('#fgEmail').value.trim(),msg=$('#fgMsg'),btn=$('#fgBtn');msg.style.color='';
   if(!/^\S+@\S+\.\S+$/.test(email)){msg.textContent='Type the email you signed up with.';return}
   btn.disabled=true;btn.textContent='Sending…';ui.lgEmail=email;
   try{await authCall('recover?redirect_to='+encodeURIComponent(appURL()),{email});
-    msg.style.color='var(--ok)';msg.textContent='Done! Check your email (and spam) for a message from Supabase, and tap the link in it on this phone.';btn.textContent='Send again'}
-  catch(e){msg.textContent=/fetch|network/i.test(e.message)?'No internet connection.':/rate|seconds|too many/i.test(e.message)?'Too many tries – please wait a few minutes and try again.':e.message;btn.textContent='Send reset link'}
+    ui.fgSent=true;ui.fgMsg='';render();setTimeout(()=>$('#fgCode')?.focus(),50);return}
+  catch(e){msg.textContent=/fetch|network/i.test(e.message)?'No internet connection.':/rate|seconds|too many/i.test(e.message)?'Too many tries – please wait a few minutes and try again.':e.message;btn.textContent='Send code'}
   btn.disabled=false}
+async function checkCode(){
+  const token=$('#fgCode').value.replace(/\D/g,''),msg=$('#fgMsg'),btn=$('#fgBtn');msg.style.color='';
+  if(token.length<6){msg.textContent='Type the code from the email (6 numbers).';return}
+  btn.disabled=true;btn.textContent='Checking…';
+  try{const j=await authCall('verify',{type:'recovery',email:ui.lgEmail,token});
+    if(!keepSession(j))throw new Error('Something went wrong – send a new code.');
+    localStorage.removeItem('ag_skipLogin');ui.forgot=false;ui.fgSent=false;ui.fgMsg='';ui.newPass=true;render()}
+  catch(e){msg.textContent=/fetch|network/i.test(e.message)?'No internet connection.':/expired|invalid|not found|otp/i.test(e.message)?'That code is wrong or has expired. Check it, or tap “Send a new code”.':/rate|too many/i.test(e.message)?'Too many tries – please wait a few minutes.':e.message;
+    btn.disabled=false;btn.textContent='Next'}}
 function pageNewPass(){
   return `<div style="text-align:center;padding-top:36px"><img src="icon-192.png" alt="" style="width:84px;height:84px;border-radius:22px;box-shadow:0 2px 10px rgba(30,20,40,.1)">
    <h1 style="margin-top:18px">Choose a new password</h1><div class="sub">${esc(session?.user?.email||'')}</div></div>
@@ -1308,10 +1325,10 @@ async function handleAuthLink(){
   if(!CLOUD||!location.hash||location.hash.length<2)return;
   const h=new URLSearchParams(location.hash.slice(1));if(!h.get('access_token')&&!h.get('error'))return;
   history.replaceState(null,'',appURL()+location.search);   // remove the tokens from the address bar
-  if(h.get('error')){if(session)return;ui.forgot=true;ui.fgMsg='This link has expired or was already used. Send a new one below.';return}
+  if(h.get('error')){if(session)return;ui.forgot=true;ui.fgSent=false;ui.fgMsg='This link has expired or was already used. Send a new code below.';return}
   const tok=h.get('access_token');let user={};
   try{user=await (await fetch(CLOUD.url+'/auth/v1/user',{headers:{apikey:CLOUD.key,Authorization:'Bearer '+tok}})).json()}catch(e){}
-  keepSession({access_token:tok,refresh_token:h.get('refresh_token'),expires_in:+h.get('expires_in')||3600,user});localStorage.removeItem('ag_skipLogin');ui.forgot=false;
+  keepSession({access_token:tok,refresh_token:h.get('refresh_token'),expires_in:+h.get('expires_in')||3600,user});localStorage.removeItem('ag_skipLogin');ui.forgot=false;ui.fgSent=false;
   if(h.get('type')==='recovery')ui.newPass=true;
 }
 addEventListener('hashchange',async()=>{if(/access_token|error=/.test(location.hash)){await handleAuthLink();render()}});   // link opened while the app was already open
