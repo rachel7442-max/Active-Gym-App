@@ -460,6 +460,7 @@ function pageTodo(){
   const t=today(),opts=[['','Anytime'],[t,'Today'],[addDays(t,1),'Tomorrow']];
   const custom=ui.todoDue&&!opts.some(o=>o[0]===ui.todoDue);
   let h=header('To-do');
+  h+=`<div style="text-align:center;font-size:96px;line-height:1;margin:4px 0 14px" aria-hidden="true">😊</div>`;
   h+=`<div class="composer"><textarea id="todoText" rows="1" dir="auto" placeholder="Add a to-do or note…" oninput="this.style.height='auto';this.style.height=this.scrollHeight+'px'"></textarea>
    <div id="recArea"></div>
    <div class="bar"><div class="when">${opts.map(([v,l])=>`<button class="${ui.todoDue===v?'on':''}" onclick="ui.todoDue='${v}';keepText(render)">${l}</button>`).join('')}
