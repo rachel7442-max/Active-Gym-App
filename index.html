@@ -324,10 +324,11 @@ function openDB(){return new Promise((res,rej)=>{const r=indexedDB.open('active-
   r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error)})}
 function getAll(store){return new Promise((res,rej)=>{const q=db.transaction(store).objectStore(store).getAll();q.onsuccess=()=>res(q.result);q.onerror=()=>rej(q.error)})}
 // silent=true: change came from the cloud (or is internal), so don't upload it again
-function put(store,obj,silent){if(!silent){obj._u=Date.now();queueOp(store,obj.id,'put',obj._u)}
+let clockOff=+localStorage.getItem('ag_clockOff')||0;const nowMs=()=>Math.round(Date.now()+clockOff);   // phone time corrected to the server's (a wrong phone clock can't win or lose edits)
+function put(store,obj,silent){if(!silent){obj._u=nowMs();queueOp(store,obj.id,'put',obj._u)}
   const i=D[store].findIndex(x=>x.id===obj.id);if(i>=0)D[store][i]=obj;else D[store].push(obj);
   return new Promise((res,rej)=>{const t=db.transaction(store,'readwrite');t.objectStore(store).put(obj);t.oncomplete=res;t.onerror=()=>{alert('Could not save: '+t.error);rej(t.error)}})}
-function del(store,id,silent){if(!silent)queueOp(store,id,'del',Date.now());D[store]=D[store].filter(x=>x.id!==id);
+function del(store,id,silent){if(!silent)queueOp(store,id,'del',nowMs());D[store]=D[store].filter(x=>x.id!==id);
   return new Promise(res=>{const t=db.transaction(store,'readwrite');t.objectStore(store).delete(id);t.oncomplete=res})}
 async function loadAll(){for(const s of STORES)D[s]=await getAll(s);for(const op of await getAll('sync'))pendingOps.set(op.id,op)}
 function S(){let s=D.settings.find(x=>x.id==='main');if(!s){s={id:'main',fee:'',lastBackup:null,lastMorning:'',lastEvening:''};D.settings.push(s)}return s}
@@ -418,7 +419,7 @@ function render(){
   if(v.tab==='todo'&&!v.page)updateRecUI();
 }
 let urls=[];
-function blobURL(b){const u=URL.createObjectURL(b);urls.push(u);return u}
+function blobURL(b){if(!(b instanceof Blob))return'#';const u=URL.createObjectURL(b);urls.push(u);return u}
 function revokeURLs(){urls.forEach(u=>URL.revokeObjectURL(u));urls=[]}
 const header=(title,sub,right='')=>`<div class="hd"><div class="grow"><h1 dir="auto">${title}</h1>${sub?`<div class="sub">${sub}</div>`:''}</div>${right}</div>`;
 const backHeader=(title,sub,right='')=>`<button class="backbtn" onclick="back()">${I.back}Back</button>`+header(title,sub,right);
@@ -1064,13 +1065,16 @@ function pageDocs(){
   const list=D.docs.filter(d=>ui.docCat==='All'||d.category===ui.docCat).sort((a,b)=>b.added-a.added);
   let h=backHeader('Documents');
   h+=`<div class="seg">${['All',...DOC_CATS].map(c=>`<button class="${ui.docCat===c?'on':''}" onclick="ui.docCat='${c}';render()">${c==='Liability waivers'?'Waivers':c==='Drills & steps'?'Drills':c}</button>`).join('')}</div>`;
-  h+=sec('',(list.length?list.map(d=>`<div class="r"><span style="color:var(--acc)">${I.file}</span><a class="grow" href="${blobURL(d.blob)}" target="_blank" download="${esc(d.name)}" style="color:inherit;text-decoration:none"><div class="t" dir="auto">${esc(d.name)}</div><div class="m">${esc(d.category)} · ${fmtDate(iso(new Date(d.added)))}</div></a>
+  h+=sec('',(list.length?list.map(d=>`<div class="r"><span style="color:var(--acc)">${I.file}</span>${d.blob instanceof Blob?`<a class="grow" href="${blobURL(d.blob)}" target="_blank" download="${esc(d.name)}" style="color:inherit;text-decoration:none">`:`<a class="grow" style="color:inherit;text-decoration:none;opacity:.6" onclick="syncNow(true)">`}<div class="t" dir="auto">${esc(d.name)}</div><div class="m">${esc(d.category)} · ${fmtDate(iso(new Date(d.added)))}${d.blob instanceof Blob?'':' · still downloading – tap to try again'}</div></a>
     <button class="mt" style="padding:8px" onclick="docMenu('${d.id}')">Edit</button></div>`).join(''):`<div class="empty">No files yet. Add your drills, steps and waiver forms.</div>`)+
     `<label class="addrow">${I.plus}Add files<input type="file" multiple hidden onchange="addDocs(this.files)"></label>`);
   return h;
 }
+const MAX_FILE=50*1024*1024;   // Supabase free plan: 50 MB per file
 async function addDocs(files){
-  const cat=ui.docCat!=='All'?ui.docCat:null;
+  const cat=ui.docCat!=='All'?ui.docCat:null,big=[...files].filter(f=>f.size>MAX_FILE);
+  if(big.length)alert(`Too big to add (more than 50 MB):\n${big.map(f=>f.name).join('\n')}\n\nTry a smaller or compressed copy.`);
+  files=[...files].filter(f=>f.size<=MAX_FILE);if(!files.length)return;
   for(const f of files)await put('docs',{id:uid(),name:f.name,type:f.type,blob:f,category:cat||guessCat(f.name),added:Date.now()});
   toast(`${plural(files.length,'file')} added`);render();
 }
@@ -1101,7 +1105,7 @@ async function backupAll(){
 async function restore(file){if(!file)return;
   try{const data=JSON.parse(await file.text());if(data.app!=='active-gymnastics')throw new Error('This is not a backup from this app');
    if(!confirm('Replace everything on this phone with this backup?'))return;
-   for(const s of STORES){for(const x of D[s])queueOp(s,x.id,'del',Date.now());await new Promise(r=>{const t=db.transaction(s,'readwrite');t.objectStore(s).clear();t.oncomplete=r});D[s]=[];
+   for(const s of STORES){for(const x of D[s])queueOp(s,x.id,'del',nowMs());await new Promise(r=>{const t=db.transaction(s,'readwrite');t.objectStore(s).clear();t.oncomplete=r});D[s]=[];
      for(const x of data[s]||[]){if(typeof x.audio==='string')x.audio=await (await fetch(x.audio)).blob();if(typeof x.blob==='string')x.blob=await (await fetch(x.blob)).blob();await put(s,x)}}
    initLocs();await saveS();toast('Restored');setTab('today');
   }catch(e){alert('Could not restore: '+e.message)}}
@@ -1193,36 +1197,58 @@ async function api(path,opt={}){
 
 async function pushOps(){
   const ops=[...pendingOps.values()];if(!ops.length)return;
-  const uidv=session.user.id,rows=[];
+  const uidv=session.user.id,rows=[],failed=[],removeKeys=[];
   for(const op of ops){
-    const obj=op.op==='put'?D[op.store]?.find(x=>x.id===op.recId):null;
-    if(!obj){rows.push({user_id:uidv,store:op.store,id:op.recId,data:{},updated:op.t,deleted:true});continue}
-    const data={},bf=BLOB_FIELDS[op.store];
+    const obj=op.op==='put'?D[op.store]?.find(x=>x.id===op.recId):null,bf=BLOB_FIELDS[op.store];
+    if(!obj){rows.push({user_id:uidv,store:op.store,id:op.recId,data:{},updated:op.t,deleted:true});if(bf)removeKeys.push(`${uidv}/${op.store}/${op.recId}`);continue}
+    const data={};
     for(const k in obj)if(!k.startsWith('_')&&k!==bf)data[k]=obj[k];
     if(op.store==='settings')DEVICE_KEYS.forEach(k=>delete data[k]);
     if(bf){const b=obj[bf];
       if(b instanceof Blob){const key=`${uidv}/${op.store}/${obj.id}`;
-        if(obj._fk!==key+':'+b.size){await api(`/storage/v1/object/files/${key}`,{method:'POST',headers:{'Content-Type':b.type||'application/octet-stream','x-upsert':'true'},body:b});
+        if(obj._fk!==key+':'+b.size){
+          try{await api(`/storage/v1/object/files/${key}`,{method:'POST',headers:{'Content-Type':b.type||'application/octet-stream','x-upsert':'true'},body:b})}
+          catch(e){failed.push(`"${obj.name||obj.text||'file'}" – ${/413|too large|exceed/i.test(e.message)?'the file is too big (max 50 MB)':e.message}`);continue}   // skip only this one – everything else still syncs
           obj._fk=key+':'+b.size;await put(op.store,obj,true)}
-        data[bf+'Key']=key}
-      else data[bf+'Key']=null}
+        data[bf+'Key']=key;data[bf+'Size']=b.size}
+      else{data[bf+'Key']=null;
+        if(obj._fk){removeKeys.push(obj._fk.split(':')[0]);delete obj._fk;await put(op.store,obj,true)}}}   // voice note / file was removed
     rows.push({user_id:uidv,store:op.store,id:obj.id,data,updated:obj._u||op.t,deleted:false})}
-  for(let i=0;i<rows.length;i+=200)
-    await api('/rest/v1/records?on_conflict=user_id,store,id',{method:'POST',headers:{'Content-Type':'application/json',Prefer:'resolution=merge-duplicates,return=minimal'},body:JSON.stringify(rows.slice(i,i+200))});
-  for(const op of ops){const cur=pendingOps.get(op.id);if(cur&&cur.t===op.t&&cur.op===op.op)clearOp(op.id)}
+  const saved=new Set();
+  for(let i=0;i<rows.length;i+=200){
+    const back=await (await api('/rest/v1/records?on_conflict=user_id,store,id&select=store,id',{method:'POST',headers:{'Content-Type':'application/json',Prefer:'resolution=merge-duplicates,return=representation'},body:JSON.stringify(rows.slice(i,i+200))})).json();
+    for(const r of back)saved.add(r.store+'|'+r.id)}
+  // rows the server refused (it already had a newer version): take the cloud's version so all phones agree
+  const refused=rows.filter(r=>!saved.has(r.store+'|'+r.id));
+  for(const r of refused){try{const [row]=await (await api(`/rest/v1/records?select=store,id,data,updated,deleted,synced_at&store=eq.${encodeURIComponent(r.store)}&id=eq.${encodeURIComponent(r.id)}`)).json();
+    if(row){clearOp(r.store+'|'+r.id);await applyRow(row,true)}}catch(e){}}   // no cloud copy? keep it queued
+  const done=new Set(rows.filter(r=>saved.has(r.store+'|'+r.id)).map(r=>r.store+'|'+r.id));
+  for(const op of ops){const cur=pendingOps.get(op.id);if(done.has(op.id)&&cur&&cur.t===op.t&&cur.op===op.op)clearOp(op.id)}
+  if(removeKeys.length)api('/storage/v1/object/files',{method:'DELETE',headers:{'Content-Type':'application/json'},body:JSON.stringify({prefixes:removeKeys})}).catch(()=>{});   // free up cloud space
+  if(refused.length)refreshScreen();
+  if(failed.length)throw new Error('Could not upload '+failed.join('; ')+'. Everything else is synced. Delete that file or add a smaller copy.')
 }
-async function applyRow(row){
+async function fetchBlob(key){return await (await api(`/storage/v1/object/authenticated/files/${key}`)).blob()}
+async function applyRow(row,force){
   if(!STORES.includes(row.store))return false;
-  const op=pendingOps.get(row.store+'|'+row.id);if(op&&op.t>row.updated)return false;   // my newer change wins
+  const op=pendingOps.get(row.store+'|'+row.id);if(!force&&op&&op.t>row.updated)return false;   // my newer change wins
   const local=D[row.store].find(x=>x.id===row.id);
-  if(row.deleted){if(local&&(local._u||0)<=row.updated){await del(row.store,row.id,true);return true}return false}
-  if(local&&(local._u||0)>=row.updated)return false;
+  if(row.deleted){if(local&&(force||(local._u||0)<=row.updated)){await del(row.store,row.id,true);return true}return false}
+  if(!force&&local&&(local._u||0)>=row.updated)return false;
   const obj={...row.data,id:row.id,_u:row.updated},bf=BLOB_FIELDS[row.store];
   if(row.store==='settings'&&local)DEVICE_KEYS.forEach(k=>{obj[k]=local[k]});
-  if(bf){const key=obj[bf+'Key'];delete obj[bf+'Key'];obj[bf]=null;
-    if(key){if(local?.[bf] instanceof Blob&&local._fk?.startsWith(key+':')){obj[bf]=local[bf];obj._fk=local._fk}
-      else try{const b=await (await api(`/storage/v1/object/authenticated/files/${key}`)).blob();obj[bf]=b;obj._fk=key+':'+b.size}catch(e){}}}
+  if(bf){const key=obj[bf+'Key'],size=obj[bf+'Size'];delete obj[bf+'Key'];delete obj[bf+'Size'];obj[bf]=null;
+    if(key){if(local?.[bf] instanceof Blob&&(size?local._fk===key+':'+size:local._fk?.startsWith(key+':'))){obj[bf]=local[bf];obj._fk=local._fk}
+      else try{const b=await fetchBlob(key);obj[bf]=b;obj._fk=key+':'+b.size}catch(e){obj._needKey=key}}}   // didn't download – try again next sync
   await put(row.store,obj,true);return true}
+async function retryBlobs(){let changed=false;
+  for(const st in BLOB_FIELDS)for(const x of D[st].filter(x=>x._needKey)){const bf=BLOB_FIELDS[st];
+    try{const b=await fetchBlob(x._needKey);x[bf]=b;x._fk=x._needKey+':'+b.size;delete x._needKey;await put(st,x,true);changed=true}catch(e){}}
+  return changed}
+async function checkClock(){   // learn how far this phone's clock is from the server's
+  if(Date.now()-(+localStorage.getItem('ag_clockAt')||0)<6*3600e3)return;
+  try{const t0=Date.now(),r=await fetch(CLOUD.url+'/rest/v1/rpc/keep_alive',{method:'POST',headers:{apikey:CLOUD.key,'Content-Type':'application/json'},body:'{}'}),t1=Date.now();
+    const srv=Date.parse(await r.json());if(r.ok&&srv){clockOff=srv-(t0+t1)/2;localStorage.setItem('ag_clockOff',clockOff);localStorage.setItem('ag_clockAt',t1)}}catch(e){}}
 async function pullRows(){
   const k='ag_lastPull:'+session.user.id;let since=localStorage.getItem(k)||'1970-01-01T00:00:00Z',changed=false;
   let q=new Date(Date.parse(since)-15000).toISOString();   // small overlap, in case two saves land at the same moment
@@ -1235,7 +1261,8 @@ async function syncNow(manual){
   if(!CLOUD||!session||syncing)return;
   if(!navigator.onLine){syncState.status='offline';updateSyncUI();if(manual)toast('No internet – will sync later');return}
   syncing=true;syncState.status='syncing';updateSyncUI();
-  try{await pushOps();const changed=await pullRows();
+  try{await checkClock();let pushErr=null;try{await pushOps()}catch(e){pushErr=e}
+    const changed=(await pullRows())|(await retryBlobs());if(pushErr)throw pushErr;
     Object.assign(syncState,{status:'ok',error:'',last:Date.now()});localStorage.setItem('ag_lastSyncAt',syncState.last);
     if(changed){initLocs();refreshScreen()}if(manual)toast('Synced')}
   catch(e){Object.assign(syncState,{status:'error',error:e.message});if(manual)alert('Could not sync: '+e.message)}
@@ -1328,14 +1355,23 @@ async function handleAuthLink(){
   history.replaceState(null,'',appURL()+location.search);   // remove the tokens from the address bar
   if(h.get('error')){if(session)return;ui.forgot=true;ui.fgSent=false;ui.fgMsg='This link has expired or was already used. Send a new code below.';return}
   const tok=h.get('access_token');let user={};
-  try{user=await (await fetch(CLOUD.url+'/auth/v1/user',{headers:{apikey:CLOUD.key,Authorization:'Bearer '+tok}})).json()}catch(e){}
+  try{const r=await fetch(CLOUD.url+'/auth/v1/user',{headers:{apikey:CLOUD.key,Authorization:'Bearer '+tok}});if(r.ok)user=await r.json()}catch(e){}
+  if(!user.id)try{const j=JSON.parse(atob(tok.split('.')[1].replace(/-/g,'+').replace(/_/g,'/')));user={id:j.sub,email:j.email}}catch(e){}   // read it from the token itself
+  if(!user.id){ui.forgot=h.get('type')==='recovery';ui.fgMsg='Something went wrong with that link. Check your internet and try again.';return}
   keepSession({access_token:tok,refresh_token:h.get('refresh_token'),expires_in:+h.get('expires_in')||3600,user});localStorage.removeItem('ag_skipLogin');ui.forgot=false;ui.fgSent=false;
-  if(h.get('type')==='recovery')ui.newPass=true;
+  if(h.get('type')==='recovery')ui.newPass=true;else ui.linkLogin=true;   // signed in from the confirmation email: finish like a normal sign-in
 }
-addEventListener('hashchange',async()=>{if(/access_token|error=/.test(location.hash)){await handleAuthLink();render()}});   // link opened while the app was already open
-function afterLogin(){
-  const u=session.user.id;
-  if(localStorage.getItem('ag_uploadedAll')!==u){for(const st of STORES)for(const x of D[st])if(st!=='settings'||x._u)queueOp(st,x.id,'put',x._u||1);localStorage.setItem('ag_uploadedAll',u)}
+addEventListener('hashchange',async()=>{if(/access_token|error=/.test(location.hash)){await handleAuthLink();if(ui.linkLogin){ui.linkLogin=false;afterLogin()}else render()}});   // link opened while the app was already open
+async function wipePhone(){   // remove everything from this phone (not from the cloud)
+  for(const st of [...STORES,'sync'])await new Promise(r=>{const t=db.transaction(st,'readwrite');t.objectStore(st).clear();t.oncomplete=r;t.onerror=r});
+  for(const st of STORES)D[st]=[];pendingOps.clear();initLocs()}
+async function afterLogin(){
+  const u=session.user.id,owner=localStorage.getItem('ag_uploadedAll');
+  if(owner&&owner!==u){   // this phone holds a different account's data – never copy it into this account
+    const has=STORES.some(st=>D[st].some(x=>st!=='settings'||x._u));
+    if(has&&!confirm(`This phone has data from a different account.\n\nTo sign in as ${session.user.email||'this account'}, that data will be removed from this phone (it stays safe in the other account's cloud).\n\nContinue?`)){saveSession(null);render();return}
+    await wipePhone();localStorage.setItem('ag_uploadedAll',u)}
+  if(owner!==u){for(const st of STORES)for(const x of D[st])if(st!=='settings'||x._u)queueOp(st,x.id,'put',x._u||1);localStorage.setItem('ag_uploadedAll',u)}
   view={tab:'today'};history.replaceState(view,'');render();toast('Signed in');syncNow();setTimeout(dailyCheck,800)}
 function pageCloud(){
   let h=backHeader('Cloud sync','Supabase');
@@ -1360,9 +1396,10 @@ function signOut(){
   try{db=await openDB();await loadAll();initLocs()}catch(e){document.body.innerHTML='<p style="padding:20px">Could not open the database: '+esc(e.message)+'</p>';return}
   navigator.storage?.persist?.();
   history.replaceState(view,'');render();
+  if(ui.linkLogin){ui.linkLogin=false;afterLogin()}
   if('serviceWorker' in navigator&&location.protocol!=='file:')navigator.serviceWorker.register('sw.js').then(()=>{if(window.Notification?.permission==='granted')registerPeriodic()}).catch(()=>{});
   setTimeout(dailyCheck,600);
-  document.addEventListener('visibilitychange',()=>{if(!document.hidden){if(!sheetOpen&&!view.page)render();setTimeout(dailyCheck,400);scheduleSync(300)}});
+  document.addEventListener('visibilitychange',()=>{if(!document.hidden){if(!sheetOpen&&!view.page)refreshScreen();setTimeout(dailyCheck,400);scheduleSync(300)}});
   if(session)syncNow();
   setInterval(()=>{if(session)syncNow()},60000);
   addEventListener('online',()=>scheduleSync(300));addEventListener('offline',updateSyncUI);
