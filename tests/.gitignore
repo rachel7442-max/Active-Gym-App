@@ -1,0 +1,6 @@
+node_modules/
+app/
+*.png
+import_test.xlsx
+package-lock.json
+.last-test.log

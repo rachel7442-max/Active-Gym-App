@@ -1,0 +1,1 @@
+{ "name": "active-gym-app-tests", "private": true, "description": "Browser tests for the Active Gymnastics app", "scripts": { "test": "./run-all.sh" }, "dependencies": { "puppeteer-core": "^24.0.0" } }

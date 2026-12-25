@@ -1,6 +1,7 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; connect-src 'self' https://*.supabase.co data: blob:; img-src 'self' data: blob:; media-src 'self' data: blob:; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'none'">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#ffffff">
@@ -108,6 +109,7 @@ label.f{display:block;font-size:13px;font-weight:600;color:var(--mute);margin:16
 .round.mic.rec{background:var(--bad);color:#fff;animation:pulse 1.2s infinite}
 .round.send{background:var(--acc);color:#fff}
 @keyframes pulse{50%{box-shadow:0 0 0 7px rgba(217,68,90,.15)}}
+.lang{flex:none;padding:6px 6px;font-size:12px;font-weight:700;color:var(--mute)}
 .speak{flex:none;display:flex;align-items:center;gap:4px;padding:6px 10px;border-radius:999px;background:var(--acc-soft);color:var(--acc);font-size:13px;font-weight:600}
 .speak svg{width:17px;height:17px}
 .speak.on{background:var(--bad);color:#fff;animation:pulse 1.2s infinite}
@@ -157,6 +159,8 @@ nav button.on{color:var(--acc)}
 @keyframes up{from{transform:translateY(40px);opacity:.4}}
 #sheet .grab{width:38px;height:5px;border-radius:9px;background:#E3DEE9;margin:0 auto 14px}
 #sheet h3{margin:4px 0 2px;font-size:22px;letter-spacing:-.01em}
+.toast.undo{display:flex;align-items:center;gap:14px;padding:8px 10px 8px 18px}
+.toast.undo button{color:#C9B8F0;font-weight:700;padding:6px 8px;font-size:14px}
 .toast{position:fixed;left:50%;bottom:calc(96px + env(safe-area-inset-bottom));transform:translateX(-50%);background:var(--ink);color:#fff;padding:10px 18px;border-radius:999px;font-size:14px;font-weight:500;z-index:30;animation:up .2s}
 [dir=auto]{unicode-bidi:plaintext;text-align:left}
 /* printable sheet */
@@ -263,6 +267,7 @@ function initLocs(){const s=S();if(!Array.isArray(s.locations))s.locations=DEFAU
 const METHODS=['Cash','Bit','PayBox','Transfer','Check'];
 const DAYS=['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'];
 const DOC_CATS=['Drills & steps','Liability waivers','Other'];
+const APP_VERSION=28;   // keep the same as the number in sw.js (active-gym-vNN)
 const STORES=['students','teachers','classes','att','pay','tpay','todos','docs','settings','plans'];
 const D={}; let db;
 let view={tab:'today'};
@@ -317,7 +322,21 @@ const fmtMonth=m=>new Date(+m.slice(0,4),+m.slice(5)-1,1).toLocaleDateString('en
 const nowHM=()=>{const d=new Date();return pad(d.getHours())+':'+pad(d.getMinutes())};
 const money=n=>'₪'+(Math.round((+n||0)*100)/100).toLocaleString('en-US');
 const plural=(n,w)=>`${n} ${w}${n===1?'':/(s|sh|ch|x)$/.test(w)?'es':'s'}`;
-function toast(msg){document.querySelectorAll('.toast').forEach(t=>t.remove());const t=document.createElement('div');t.className='toast';t.textContent=msg;document.body.appendChild(t);setTimeout(()=>t.remove(),1600)}
+/* undo: remember how things were before a delete, and offer an Undo button for a few seconds */
+let undoSnap=null;
+function startUndo(...stores){undoSnap={};for(const st of stores)undoSnap[st]=new Map(D[st].map(x=>[x.id,{u:x._u,copy:structuredClone(x)}]))}
+function offerUndo(msg){const snap=undoSnap;undoSnap=null;if(!snap){toast(msg);return}const back=[];
+  for(const st in snap){const now=new Map(D[st].map(x=>[x.id,x]));
+    for(const [id,{u,copy}] of snap[st]){const cur=now.get(id);if(!cur||cur._u!==u)back.push([st,copy])}
+    for(const id of now.keys())if(!snap[st].has(id))back.push([st,{id,_added:true}])}
+  if(!back.length){toast(msg);return}
+  toastUndo(msg,async()=>{for(const [st,copy] of back){if(copy._added){await del(st,copy.id);continue}
+      for(const k of Object.keys(copy))if(k.startsWith('_'))delete copy[k];   // so files are uploaded again
+      await put(st,copy)}
+    initLocs();render();toast('Undone')})}
+function toastUndo(msg,fn){document.querySelectorAll('.toast:not(#updBar)').forEach(t=>t.remove());const t=document.createElement('div');t.className='toast undo';
+  t.innerHTML=`<span>${esc(msg)}</span><button>Undo</button>`;t.querySelector('button').onclick=()=>{t.remove();fn()};document.body.appendChild(t);setTimeout(()=>t.remove(),7000)}
+function toast(msg){document.querySelectorAll('.toast:not(#updBar)').forEach(t=>t.remove());const t=document.createElement('div');t.className='toast';t.textContent=msg;document.body.appendChild(t);setTimeout(()=>t.remove(),1600)}
 const byName=(a,b)=>(a.name||'').localeCompare(b.name||'','he');
 const initials=n=>String(n||'?').trim().split(/\s+/).slice(0,2).map(w=>w[0]).join('').toUpperCase();
 const av=s=>`<span class="av" style="--lc:${LOC_COLOR[locOfStudent(s)]||'#8D8697'}" dir="auto">${esc(initials(s.name))}</span>`;
@@ -387,7 +406,8 @@ function getReminders(){
   const nw=activeStudents().filter(missingWaiver);
   if(nw.length)r.push({type:'waiver',text:`${plural(nw.length,'girl')} without a liability waiver`,sub:esc(nw.slice(0,3).map(x=>x.name).join(', '))+(nw.length>3?'…':''),act:`openWaivers()`});
   const hasData=D.students.length+D.todos.length+D.classes.length>0;
-  if(hasData&&!(session&&syncState.last>Date.now()-7*864e5)&&(!s.lastBackup||(Date.now()-s.lastBackup)>7*864e5))r.push({type:'backup',text:'Back up your data',sub:s.lastBackup?'Last backup '+fmtDate(iso(new Date(s.lastBackup))):'Not backed up yet',act:`go({tab:'today',page:'backup'})`});
+  const bkDays=session&&syncState.last>Date.now()-7*864e5?30:7;   // cloud sync on: once a month is enough; otherwise weekly
+  if(hasData&&(!s.lastBackup||(Date.now()-s.lastBackup)>bkDays*864e5))r.push({type:'backup',text:'Back up your data',sub:s.lastBackup?'Last backup '+fmtDate(iso(new Date(s.lastBackup))):'Not backed up yet',act:`go({tab:'today',page:'backup'})`});
   return r;
 }
 const REM_COLOR={att:'var(--acc)',todo:'#C98A0C',pay:'var(--bad)',waiver:'var(--bad)',backup:'var(--faint)'};
@@ -467,7 +487,7 @@ function pageTodo(){
   const custom=ui.todoDue&&!opts.some(o=>o[0]===ui.todoDue);
   let h=header('To-do');
   h+=`<div class="composer"><div style="display:flex;align-items:flex-start;gap:8px"><textarea id="todoText" rows="1" dir="auto" placeholder="Add a to-do or note…" oninput="this.style.height='auto';this.style.height=this.scrollHeight+'px'"></textarea>
-   <button class="speak${dict?' on':''}" id="dictBtn" onclick="toggleDictate()" aria-label="Dictate – speak and it types">${I.wave}<span>${dict?'Stop':'Speak'}</span></button></div>
+   <button class="lang" onclick="toggleDictLang()" aria-label="Language for Speak">${dictLang().startsWith('he')?'עב':'EN'}</button><button class="speak${dict?' on':''}" id="dictBtn" onclick="toggleDictate()" aria-label="Dictate – speak and it types">${I.wave}<span>${dict?'Stop':'Speak'}</span></button></div>
    <div id="recArea"></div>
    <div class="bar"><div class="when">${opts.map(([v,l])=>`<button class="${ui.todoDue===v?'on':''}" onclick="ui.todoDue='${v}';keepText(render)">${l}</button>`).join('')}
      <label class="${custom?'on':''}">${custom?fmtDate(ui.todoDue):'Date…'}<input type="date" style="position:absolute;inset:0;opacity:0" onchange="ui.todoDue=this.value;keepText(render)"></label></div>
@@ -488,7 +508,7 @@ async function addTodo(){
   pendingAudio=null;$('#todoText').value='';render();toast('Added');
 }
 async function toggleTodo(id){const x=D.todos.find(t=>t.id===id);x.done=!x.done;x.doneAt=x.done?Date.now():null;await put('todos',x);keepText(render)}
-async function clearDone(){if(!confirm('Delete all done items?'))return;for(const x of D.todos.filter(t=>t.done))await del('todos',x.id);render()}
+async function clearDone(){if(!confirm('Delete all done items?'))return;startUndo('todos');for(const x of D.todos.filter(t=>t.done))await del('todos',x.id);render();offerUndo('Done items deleted')}
 function editTodo(id){
   const x=D.todos.find(t=>t.id===id);
   openSheet(`<h3>Edit</h3><label class="f">Text</label><textarea id="eText" class="in" rows="4" dir="auto">${esc(x.text)}</textarea>
@@ -497,7 +517,7 @@ function editTodo(id){
    <div class="btns"><button class="btn danger" onclick="delTodo('${id}')">Delete</button><button class="btn" onclick="saveTodo('${id}')">Save</button></div>`);
 }
 async function saveTodo(id){const x=D.todos.find(t=>t.id===id);x.text=$('#eText').value.trim();x.due=$('#eDue').value;if($('#rmAudio')?.dataset.rm)x.audio=null;await put('todos',x);closeSheet()}
-async function delTodo(id){if(!confirm('Delete this item?'))return;await del('todos',id);closeSheet()}
+async function delTodo(id){if(!confirm('Delete this item?'))return;startUndo('todos');await del('todos',id);closeSheet();offerUndo('Item deleted')}
 
 /* voice note playback */
 let player=null,playingId=null;
@@ -510,12 +530,14 @@ function playNote(id,btn){
 /* voice recording */
 /* dictation: speak and the words are typed into the to-do box */
 let dict=null;
+const dictLang=()=>localStorage.getItem('ag_dictLang')||(/^he|^iw/i.test(navigator.language||'')?'he-IL':'en-US');
+function toggleDictLang(){if(dict)dict.stop();localStorage.setItem('ag_dictLang',dictLang().startsWith('he')?'en-US':'he-IL');keepText(render);toast(dictLang().startsWith('he')?'Speak: Hebrew':'Speak: English')}
 function toggleDictate(){
   if(dict){dict.stop();return}
   const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
   if(!SR){alert('Speaking to type isn\'t available on this phone.\n\nTip: tap the to-do box and press the microphone key on your keyboard – it types what you say.');$('#todoText')?.focus();return}
   const ta=$('#todoText'),base=ta&&ta.value.trim()?ta.value.trim()+' ':'';
-  dict=new SR();dict.lang=navigator.language||'en-US';dict.interimResults=true;dict.continuous=true;
+  dict=new SR();dict.lang=dictLang();dict.interimResults=true;dict.continuous=true;
   dict.onresult=e=>{let txt='';for(const r of e.results)txt+=r[0].transcript;const t=$('#todoText');if(t){t.value=base+txt;t.dispatchEvent(new Event('input'))}};
   dict.onerror=e=>{if(e.error==='not-allowed'||e.error==='service-not-allowed')alert('Please allow the microphone to speak a to-do.');else if(e.error==='network')alert('Speaking to type needs internet.');};
   dict.onend=()=>{dict=null;updateDictUI()};
@@ -619,12 +641,12 @@ function delClass(id){
 function confirmDelClass(id){
   const moves=[...document.querySelectorAll('.delMove')].map(x=>[stu(x.dataset.s),x.value]);
   const off=moves.filter(([s,to])=>!to&&classIdsOf(s).length===1).length;
-  if(!confirm(`Delete ${cls(id).name}? This can't be undone.${off?`\n\n${plural(off,'girl')} will have no class and move to Not active.`:''}`))return;
+  if(!confirm(`Delete ${cls(id).name}?${off?`\n\n${plural(off,'girl')} will have no class and move to Not active.`:''}`))return;
   finishDelClass(id,moves)}
-async function finishDelClass(id,moves=[]){
+async function finishDelClass(id,moves=[]){startUndo('students','classes');
   for(const [s,to] of moves){setClasses(s,[...classIdsOf(s).filter(x=>x!==id),to]);await put('students',s)}
   for(const s of D.students.filter(s=>inClass(s,id))){setClasses(s,classIdsOf(s).filter(x=>x!==id));await put('students',s)}   // archived girls too
-  await del('classes',id);closeSheet(()=>{if(view.page==='class')back()});toast('Class deleted')}
+  await del('classes',id);closeSheet(()=>{if(view.page==='class')back()});offerUndo('Class deleted')}
 // move a girl (or ALL:<classId>) out of one class into another; her other classes stay
 function moveFrom(sid,fromCid){if(sid.startsWith('ALL:'))return sid.slice(4);const ids=classIdsOf(stu(sid));return fromCid||(ids.length===1?ids[0]:'')}
 function moveStudent(sid,fromCid){
@@ -671,7 +693,13 @@ function pageAtt(cid,date){
   return h;
 }
 function ensureAtt(cid,date){let a=attOf(cid,date);if(!a){const c=cls(cid),t=tea(c.teacherId);a={id:cid+'|'+date,classId:cid,date,present:[],teacherId:c.teacherId||'',teacherCame:!!c.teacherId,rate:t?.rate??''};}return a}
-async function togglePresent(cid,date,sid){const a=ensureAtt(cid,date);const i=a.present.indexOf(sid);i>=0?a.present.splice(i,1):a.present.push(sid);await put('att',a);render()}
+/* each girl's tick carries the time it was set, so two phones taking the same attendance are merged girl by girl */
+function setMark(a,sid,on){a.marks=a.marks||Object.fromEntries((a.present||[]).map(x=>[x,[1,0]]));a.marks[sid]=[on?1:0,nowMs()];
+  a.present=Object.keys(a.marks).filter(k=>a.marks[k][0])}
+function mergeAtt(a,b){const m={},src=x=>x.marks||Object.fromEntries((x.present||[]).map(k=>[k,[1,0]]));
+  for(const x of [src(a),src(b)])for(const k in x)if(!m[k]||x[k][1]>m[k][1]||(x[k][1]===m[k][1]&&x[k][0]))m[k]=x[k];
+  return {marks:m,present:Object.keys(m).filter(k=>m[k][0])}}
+async function togglePresent(cid,date,sid){const a=ensureAtt(cid,date);setMark(a,sid,!a.present.includes(sid));await put('att',a);render()}
 async function toggleTeacher(cid,date){const exists=!!attOf(cid,date),a=ensureAtt(cid,date);a.teacherCame=exists?!a.teacherCame:false;
   if(a.teacherCame)Object.assign(a,{subId:'',subName:'',subRate:'',subOther:false});await put('att',a);render()}
 async function setSub(cid,date,id){const a=ensureAtt(cid,date);
@@ -825,10 +853,11 @@ async function saveStudent(id,confirmed){
   setClasses(s,newIds);
   await put('students',s);closeSheet();toast(newIds.length?'Saved':'Saved · not active (no class)');
 }
-async function delStudent(id){if(!confirm(`Delete ${stu(id).name}? This can't be undone.\n\nHer details, attendance and payments are removed too.\n(If she only stopped coming, tap Cancel and untick her classes instead – she moves to Not active and nothing is lost.)`))return;
+async function delStudent(id){if(!confirm(`Delete ${stu(id).name}?\n\nHer details, attendance and payments are removed too.\n(If she only stopped coming, tap Cancel and untick her classes instead – she moves to Not active and nothing is lost.)`))return;
+  startUndo('students','pay','att');
   for(const p of D.pay.filter(p=>p.studentId===id))await del('pay',p.id);
-  for(const a of D.att.filter(a=>a.present.includes(id))){a.present=a.present.filter(x=>x!==id);await put('att',a)}
-  await del('students',id);closeSheet();toast('Girl deleted')}
+  for(const a of D.att.filter(a=>a.present.includes(id))){setMark(a,id,false);await put('att',a)}
+  await del('students',id);closeSheet();offerUndo('Girl deleted')}
 function editTeacher(id){
   const t=id?tea(id):{name:'',phone:'',email:'',rate:'',notes:'',birthday:''};const st=id?teacherStats(id):null;
   const pays=id?D.tpay.filter(p=>p.teacherId===id).sort((a,b)=>b.date.localeCompare(a.date)):[];
@@ -850,10 +879,10 @@ async function saveTeacher(id){const name=$('#tName').value.trim();if(!name){$('
   const t=id?tea(id):{id:uid()};Object.assign(t,{name,phone:$('#tPhone').value.trim(),email:$('#tEmail').value.trim(),rate:$('#tRate').value,birthday:$('#tBirth').value,notes:$('#tNotes').value.trim()});
   await put('teachers',t);closeSheet();toast('Saved')}
 async function delTeacher(id){const n=D.classes.filter(c=>c.teacherId===id).length;
-  if(!confirm(`Delete ${tea(id).name}? This can't be undone.${n?`\n\nThe ${plural(n,'class')} she teaches will have no teacher until you choose a new one.`:''}`))return;for(const c of D.classes.filter(c=>c.teacherId===id)){c.teacherId='';await put('classes',c)}await del('teachers',id);closeSheet();toast('Teacher deleted')}
+  if(!confirm(`Delete ${tea(id).name}?${n?`\n\nThe ${plural(n,'class')} she teaches will have no teacher until you choose a new one.`:''}`))return;startUndo('teachers','classes');for(const c of D.classes.filter(c=>c.teacherId===id)){c.teacherId='';await put('classes',c)}await del('teachers',id);closeSheet();offerUndo('Teacher deleted')}
 async function payTeacher(id){const amt=+$('#tpAmt').value;if(!amt){$('#tpAmt').focus();return}
   await put('tpay',{id:uid(),teacherId:id,amount:amt,method:$('#tpMethod').value,note:$('#tpNote').value.trim(),date:today()});toast('Payment recorded');editTeacher(id);render()}
-async function delTPay(pid,tid){if(!confirm('Delete this payment?'))return;await del('tpay',pid);editTeacher(tid);render()}
+async function delTPay(pid,tid){if(!confirm('Delete this payment?'))return;startUndo('tpay');await del('tpay',pid);editTeacher(tid);render();offerUndo('Payment deleted')}
 
 function peopleMenu(){
   openSheet(`<h3>Lists</h3>`+sec('',`<label class="r"><span style="color:var(--acc)">${I.up}</span><div class="grow"><div class="t">Upload a list of girls</div><div class="m">From Excel or CSV – e.g. at the start of the year</div></div>
@@ -1034,7 +1063,7 @@ function pageMore(){
    [I.cloud,'Cloud sync',syncLabel(),`go({tab:'today',page:'cloud'})`],
    [I.down,'Backup & Excel','Save, download, restore',`go({tab:'today',page:'backup'})`]];
   return backHeader('More')+sec('',items.map(([i,t,s,a])=>`<button class="r" onclick="${a}"><span style="color:var(--acc)">${i}</span><div class="grow"><div class="t">${t}</div><div class="m">${s}</div></div><span class="chev">${I.chev}</span></button>`).join(''))+
-   `<div class="m" style="text-align:center;margin-top:28px">${session?'Your data is saved on this phone and in the cloud.':'Your data is saved on this phone.<br>Back up once a week to Google Drive.'}</div>`;
+   `<div class="m" style="text-align:center;margin-top:28px">App version ${APP_VERSION}<br>${session?'Your data is saved on this phone and in the cloud.':'Your data is saved on this phone.<br>Back up once a week to Google Drive.'}</div>`;
 }
 function pageByDate(date){
   const cl=[...classesOn(date)];D.att.filter(a=>a.date===date).forEach(a=>{const c=cls(a.classId);if(c&&!cl.includes(c))cl.push(c)});
@@ -1104,7 +1133,7 @@ function docMenu(id){const d=D.docs.find(x=>x.id===id);
    <label class="f">Folder</label><div class="pills" id="dCat">${DOC_CATS.map(c=>`<button class="pill ${c===d.category?'on':''}" data-v="${c}" onclick="pick(this)">${c}</button>`).join('')}</div>
    <div class="btns"><button class="btn danger" onclick="delDoc('${id}')">Delete</button><button class="btn" onclick="saveDoc('${id}')">Save</button></div>`)}
 async function saveDoc(id){const d=D.docs.find(x=>x.id===id);d.name=$('#dName').value.trim()||d.name;d.category=picked('dCat')||d.category;await put('docs',d);closeSheet()}
-async function delDoc(id){if(!confirm('Delete this file?'))return;await del('docs',id);closeSheet()}
+async function delDoc(id){if(!confirm('Delete this file?'))return;startUndo('docs');await del('docs',id);closeSheet();offerUndo('File deleted')}
 
 /* ============ Backup / export ============ */
 function pageBackup(){const s=S();
@@ -1230,6 +1259,12 @@ async function api(path,opt={}){
 async function pushOps(){
   const ops=[...pendingOps.values()];if(!ops.length)return;
   const uidv=session.user.id,rows=[],failed=[],removeKeys=[];
+  // attendance: first merge in what other phones already sent, so nobody's ticks are replaced
+  const attIds=ops.filter(o=>o.store==='att'&&o.op==='put').map(o=>o.recId);
+  for(let i=0;i<attIds.length;i+=50){const list=attIds.slice(i,i+50).map(x=>'"'+x.replace(/"/g,'')+'"').join(',');
+    const cloud=await (await api(`/rest/v1/records?select=id,data,updated,deleted&store=eq.att&id=in.(${encodeURIComponent(list)})`)).json();
+    for(const row of cloud){const a=D.att.find(x=>x.id===row.id);if(!a||row.deleted)continue;
+      Object.assign(a,mergeAtt(a,row.data));a._u=Math.max(a._u||0,row.updated+1);await put('att',a,true)}}
   for(const op of ops){
     const obj=op.op==='put'?D[op.store]?.find(x=>x.id===op.recId):null,bf=BLOB_FIELDS[op.store];
     if(!obj){rows.push({user_id:uidv,store:op.store,id:op.recId,data:{},updated:op.t,deleted:true});if(bf)removeKeys.push(`${uidv}/${op.store}/${op.recId}`);continue}
@@ -1260,9 +1295,25 @@ async function pushOps(){
   if(refused.length)refreshScreen();
   if(failed.length)throw new Error('Could not upload '+failed.join('; ')+'. Everything else is synced. Delete that file or add a smaller copy.')
 }
+function plainError(e){const m=String(e?.message||e||'');
+  if(e?.timeout)return'No answer from the cloud – will try again in a minute.';
+  if(/^Could not upload/.test(m))return m;
+  if(/Failed to fetch|NetworkError|Load failed|network/i.test(m))return"Can't reach the cloud – check your internet. Your changes are safe on this phone.";
+  if(/^(401|403)\b/.test(m))return"The cloud didn't accept your sign-in. Sign out and sign in again.";
+  if(/^413\b/.test(m))return'A file is too big for the cloud (max 50 MB).';
+  if(/^5\d\d\b/.test(m))return'The cloud is having trouble right now – will try again in a minute. Your changes are safe on this phone.';
+  if(/^4\d\d\b/.test(m))return"The cloud didn't accept a change – will try again. If this stays, tap Sync now and send Claude a screenshot.";
+  return m}
 async function fetchBlob(key){return await (await api(`/storage/v1/object/authenticated/files/${key}`)).blob()}
 async function applyRow(row,force){
   if(!STORES.includes(row.store))return false;
+  if(row.store==='att'&&!row.deleted){const local=D.att.find(x=>x.id===row.id);
+    if(local&&(force||pendingOps.has('att|'+row.id))){const m=mergeAtt(local,row.data),newer=(local._u||0)>row.updated;   // merge girl by girl; other details from the newer copy
+      const obj={...(newer?local:{...row.data,id:row.id}),...m,id:row.id,_u:Math.max(local._u||0,row.updated)};
+      const differs=JSON.stringify(m.marks)!==JSON.stringify(mergeAtt(row.data,row.data).marks);
+      if(differs){obj._u=nowMs();await put('att',obj,true);queueOp('att',row.id,'put',obj._u)}   // the cloud is missing some ticks: send the merged list
+      else await put('att',obj,true);
+      return true}}
   const op=pendingOps.get(row.store+'|'+row.id);if(!force&&op&&op.t>row.updated)return false;   // my newer change wins
   const local=D[row.store].find(x=>x.id===row.id);
   if(row.deleted){if(local&&(force||(local._u||0)<=row.updated)){await del(row.store,row.id,true);return true}return false}
@@ -1298,7 +1349,7 @@ async function syncNow(manual){
     const changed=(await pullRows())|(await retryBlobs());if(pushErr)throw pushErr;
     Object.assign(syncState,{status:'ok',error:'',last:Date.now()});localStorage.setItem('ag_lastSyncAt',syncState.last);
     if(changed){initLocs();refreshScreen()}if(manual)toast('Synced')}
-  catch(e){Object.assign(syncState,{status:'error',error:e.timeout?'No answer from the cloud – will try again in a minute.':e.message});if(manual)alert(e.timeout?NO_ANSWER:'Could not sync: '+e.message)}
+  catch(e){Object.assign(syncState,{status:'error',error:plainError(e),detail:String(e.message).slice(0,200)});if(manual)alert(plainError(e))}
   finally{syncing=false;updateSyncUI();if(pendingOps.size&&syncState.status==='ok')scheduleSync(500)}}
 function refreshScreen(){const a=document.activeElement;if(sheetOpen||(a&&/INPUT|TEXTAREA|SELECT/.test(a.tagName)))return;view.tab==='todo'?keepText(render):render()}
 function updateSyncUI(){if(view.page==='cloud'||view.page==='more')refreshScreen()}
@@ -1421,7 +1472,8 @@ function pageCloud(){
   h+=`<div class="m" style="margin:10px 0 16px">Everything syncs by itself when you're online. You can use the app with no internet – changes upload later. Sign in with the same email on another phone or computer to see the same data.</div>
     <button class="btn" onclick="syncNow(true)">Sync now</button>
     <button class="btn ghost" style="margin-top:10px" onclick="ui.newPass='change';render()">Change password</button>
-    <button class="btn danger" style="margin-top:10px" onclick="signOut()">Sign out</button>`;
+    <button class="btn danger" style="margin-top:10px" onclick="signOut()">Sign out</button>
+    <div class="m" style="text-align:center;margin-top:18px">App version ${APP_VERSION}</div>`;
   return h}
 function signOut(){
   if(pendingOps.size&&!confirm(`${plural(pendingOps.size,'change')} haven't uploaded yet. Sign out anyway?`))return;
@@ -1452,11 +1504,15 @@ function signOut(){
   try{db=await openDB();await loadAll();initLocs()}catch(e){document.body.innerHTML='<p style="padding:20px">Could not open the database: '+esc(e.message)+'</p>';return}
   navigator.storage?.persist?.();
   history.replaceState(view,'');render();
+  {const prev=+localStorage.getItem('ag_ver')||0;localStorage.setItem('ag_ver',APP_VERSION);if(prev&&prev<APP_VERSION)setTimeout(()=>toast(`App updated · version ${APP_VERSION}`),900)}
+  if(navigator.serviceWorker&&location.protocol!=='file:'){const had=!!navigator.serviceWorker.controller;
+    navigator.serviceWorker.addEventListener('controllerchange',()=>{if(had&&!document.getElementById('updBar')){const d=document.createElement('div');d.id='updBar';d.className='toast undo';
+      d.innerHTML='<span>A new version is ready</span><button onclick="location.reload()">Reload</button>';document.body.appendChild(d)}})}
   if(session&&!ui.newPass&&!accountReady())ui.linkLogin=true;   // e.g. the app was closed on the new-password screen
   if(ui.linkLogin){ui.linkLogin=false;afterLogin()}
   if('serviceWorker' in navigator&&location.protocol!=='file:')navigator.serviceWorker.register('sw.js').then(()=>{if(window.Notification?.permission==='granted')registerPeriodic()}).catch(()=>{});
   setTimeout(dailyCheck,600);
-  document.addEventListener('visibilitychange',()=>{if(!document.hidden){if(!sheetOpen&&!view.page)refreshScreen();setTimeout(dailyCheck,400);scheduleSync(300)}});
+  document.addEventListener('visibilitychange',()=>{if(!document.hidden){navigator.serviceWorker?.getRegistration?.().then(r=>r&&r.update()).catch(()=>{});if(!sheetOpen&&!view.page)refreshScreen();setTimeout(dailyCheck,400);scheduleSync(300)}});
   if(session)syncNow();
   setInterval(()=>{if(session)syncNow()},60000);
   addEventListener('online',()=>scheduleSync(300));addEventListener('offline',updateSyncUI);
