@@ -108,6 +108,9 @@ label.f{display:block;font-size:13px;font-weight:600;color:var(--mute);margin:16
 .round.mic.rec{background:var(--bad);color:#fff;animation:pulse 1.2s infinite}
 .round.send{background:var(--acc);color:#fff}
 @keyframes pulse{50%{box-shadow:0 0 0 7px rgba(217,68,90,.15)}}
+.speak{flex:none;display:flex;align-items:center;gap:4px;padding:6px 10px;border-radius:999px;background:var(--acc-soft);color:var(--acc);font-size:13px;font-weight:600}
+.speak svg{width:17px;height:17px}
+.speak.on{background:var(--bad);color:#fff;animation:pulse 1.2s infinite}
 .rechint{font-size:13px;color:var(--bad);font-weight:600;margin-top:6px}
 audio{width:100%;height:34px;margin-top:6px}
 .play{display:inline-flex;align-items:center;gap:6px;margin-top:6px;padding:6px 12px 6px 9px;border-radius:999px;background:var(--acc-soft);color:var(--acc);font-size:13.5px;font-weight:600}
@@ -273,6 +276,7 @@ const I={
  cal:'<svg viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="15.5" rx="3"/><path d="M3.5 10h17M8 3v4M16 3v4"/></svg>',
  users:'<svg viewBox="0 0 24 24"><circle cx="9" cy="8.5" r="3.5"/><path d="M3 20c.7-3.4 3-5.3 6-5.3s5.3 1.9 6 5.3"/><path d="M15.5 5.2a3.5 3.5 0 0 1 0 6.6M17.8 14.9c1.6.7 2.7 2.3 3.2 5.1"/></svg>',
  menu:'<svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></svg>',
+ wave:'<svg viewBox="0 0 24 24"><path d="M4 10v4M8 7v10M12 4v16M16 7v10M20 10v4"/></svg>',
  mic:'<svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11.5" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"/></svg>',
  stop:'<svg viewBox="0 0 24 24"><rect x="7.5" y="7.5" width="9" height="9" rx="2" fill="currentColor" stroke="none"/></svg>',
  up:'<svg viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></svg>',
@@ -394,7 +398,7 @@ const YAY=`<div class="calm"><div class="big">🎉</div><div class="t">Yay, all 
 /* ============ Navigation ============ */
 let sheetOpen=false,afterClose=null;
 function go(v){if(sheetOpen){closeSheet(()=>go(v));return}view=v;history.pushState(v,'');render();scrollTo(0,0)}
-function setTab(t){if(sheetOpen){closeSheet(()=>setTab(t));return}view={tab:t};history.replaceState(view,'');render();scrollTo(0,0)}
+function setTab(t){if(dict&&t!=='todo'){dict.stop()}if(sheetOpen){closeSheet(()=>setTab(t));return}view={tab:t};history.replaceState(view,'');render();scrollTo(0,0)}
 function back(){history.back()}
 function openSheet(html){$('#sheet-body').innerHTML=html;$('#sheet').classList.add('open');$('#sheet .panel').scrollTop=0;   // always open at the top
   if(!sheetOpen){sheetOpen=true;history.pushState({...view,_sheet:1},'')}}
@@ -462,8 +466,8 @@ function pageTodo(){
   const t=today(),opts=[['','Anytime'],[t,'Today'],[addDays(t,1),'Tomorrow']];
   const custom=ui.todoDue&&!opts.some(o=>o[0]===ui.todoDue);
   let h=header('To-do');
-  h+=`<div style="text-align:center;font-size:96px;line-height:1;margin:4px 0 14px" aria-hidden="true">😊</div>`;
-  h+=`<div class="composer"><textarea id="todoText" rows="1" dir="auto" placeholder="Add a to-do or note…" oninput="this.style.height='auto';this.style.height=this.scrollHeight+'px'"></textarea>
+  h+=`<div class="composer"><div style="display:flex;align-items:flex-start;gap:8px"><textarea id="todoText" rows="1" dir="auto" placeholder="Add a to-do or note…" oninput="this.style.height='auto';this.style.height=this.scrollHeight+'px'"></textarea>
+   <button class="speak${dict?' on':''}" id="dictBtn" onclick="toggleDictate()" aria-label="Dictate – speak and it types">${I.wave}<span>${dict?'Stop':'Speak'}</span></button></div>
    <div id="recArea"></div>
    <div class="bar"><div class="when">${opts.map(([v,l])=>`<button class="${ui.todoDue===v?'on':''}" onclick="ui.todoDue='${v}';keepText(render)">${l}</button>`).join('')}
      <label class="${custom?'on':''}">${custom?fmtDate(ui.todoDue):'Date…'}<input type="date" style="position:absolute;inset:0;opacity:0" onchange="ui.todoDue=this.value;keepText(render)"></label></div>
@@ -476,6 +480,7 @@ function pageTodo(){
 }
 function keepText(fn){const v=$('#todoText')?.value||'';fn();const t=$('#todoText');if(t)t.value=v}
 async function addTodo(){
+  if(dict){dict.onend=null;dict.stop();dict=null}
   const text=($('#todoText').value||'').trim();
   if(rec&&rec.state==='recording')await stopRec();
   if(!text&&!pendingAudio){$('#todoText').focus();return}
@@ -503,6 +508,20 @@ function playNote(id,btn){
   player.onended=()=>{btn.classList.remove('on');btn.firstElementChild.outerHTML=I.playI;player=null;playingId=null};player.play();
 }
 /* voice recording */
+/* dictation: speak and the words are typed into the to-do box */
+let dict=null;
+function toggleDictate(){
+  if(dict){dict.stop();return}
+  const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
+  if(!SR){alert('Speaking to type isn\'t available on this phone.\n\nTip: tap the to-do box and press the microphone key on your keyboard – it types what you say.');$('#todoText')?.focus();return}
+  const ta=$('#todoText'),base=ta&&ta.value.trim()?ta.value.trim()+' ':'';
+  dict=new SR();dict.lang=navigator.language||'en-US';dict.interimResults=true;dict.continuous=true;
+  dict.onresult=e=>{let txt='';for(const r of e.results)txt+=r[0].transcript;const t=$('#todoText');if(t){t.value=base+txt;t.dispatchEvent(new Event('input'))}};
+  dict.onerror=e=>{if(e.error==='not-allowed'||e.error==='service-not-allowed')alert('Please allow the microphone to speak a to-do.');else if(e.error==='network')alert('Speaking to type needs internet.');};
+  dict.onend=()=>{dict=null;updateDictUI()};
+  try{dict.start()}catch(e){dict=null}
+  updateDictUI()}
+function updateDictUI(){const b=$('#dictBtn');if(!b)return;b.classList.toggle('on',!!dict);b.querySelector('span').textContent=dict?'Stop':'Speak'}
 let rec=null,chunks=[],pendingAudio=null,recStart=0,recTimer=null,recStream=null,recDone=null;
 async function toggleRec(){
   if(rec&&rec.state==='recording'){stopRec();return}
@@ -1402,6 +1421,19 @@ function signOut(){
   if(pendingOps.size&&!confirm(`${plural(pendingOps.size,'change')} haven't uploaded yet. Sign out anyway?`))return;
   if(!confirm('Sign out? Your data stays on this phone and in the cloud.'))return;
   saveSession(null);view={tab:'today'};history.replaceState(view,'');render()}
+
+/* pop-ups: drag down to close (from the handle, or anywhere when scrolled to the top) */
+(()=>{const panel=$('#sheet .panel');let y0=null,dy=0,t0=0,drag=false;
+  panel.addEventListener('touchstart',e=>{if(panel.scrollTop>0&&!e.target.closest('.grab'))return;
+    y0=e.touches[0].clientY;dy=0;t0=Date.now();drag=false},{passive:true});
+  panel.addEventListener('touchmove',e=>{if(y0==null)return;dy=e.touches[0].clientY-y0;
+    if(!drag&&dy>8&&panel.scrollTop<=0){drag=true;panel.style.transition='none';panel.style.animation='none'}
+    if(!drag)return;if(dy<0)dy=0;panel.style.transform=`translateY(${dy}px)`;e.preventDefault()},{passive:false});
+  const end=()=>{if(y0==null)return;const v=dy/Math.max(1,Date.now()-t0);y0=null;if(!drag)return;drag=false;
+    panel.style.transition='transform .2s ease-out';
+    if(dy>110||(dy>40&&v>.5)){panel.style.transform='translateY(100%)';setTimeout(()=>{closeSheet();panel.style.transform='';panel.style.transition='';panel.style.animation=''},190)}
+    else{panel.style.transform='';setTimeout(()=>{panel.style.transition='';panel.style.animation=''},210)}};
+  panel.addEventListener('touchend',end);panel.addEventListener('touchcancel',end)})();
 
 /* tapping a button twice quickly must not save twice */
 ['addTodo','saveTodo','saveClass','saveStudent','saveTeacher','payTeacher','savePay','doImport','addDocs','savePlanNow','saveLoc','backupAll','restore'].forEach(n=>{
