@@ -1,5 +1,5 @@
 // Active Gymnastics – offline support + daily notifications
-const CACHE = 'active-gym-v26';
+const CACHE = 'active-gym-v27';
 const FILES = ['./', 'index.html', 'config.js', 'manifest.json', 'icon-192.png', 'icon-512.png', 'icon-maskable.png', 'apple-touch-icon.png'];
 
 self.addEventListener('install', e => {
@@ -8,17 +8,28 @@ self.addEventListener('install', e => {
 self.addEventListener('activate', e => {
   e.waitUntil(caches.keys().then(keys => Promise.all(keys.filter(k => k !== CACHE).map(k => caches.delete(k)))).then(() => self.clients.claim()));
 });
-// Use the network when available (to get updates), otherwise the saved copy
+// Use the network when it answers quickly (to get updates). If it takes more than 3 seconds
+// (weak signal) or fails (offline), open the copy saved on the phone instead – the download
+// keeps going in the background, so the next open has the newest version.
+const QUICK = 3000;
 self.addEventListener('fetch', e => {
   if (e.request.method !== 'GET') return;
   if (new URL(e.request.url).origin !== self.location.origin) return;   // never cache Supabase / other sites
-  e.respondWith(
-    fetch(e.request).then(r => {
-      const copy = r.clone();
-      caches.open(CACHE).then(c => c.put(e.request, copy));
-      return r;
-    }).catch(() => caches.match(e.request).then(r => r || caches.match('index.html')))
-  );
+  const req = e.request;
+  const net = fetch(req).then(r => {
+    if (r.ok) { const copy = r.clone(); caches.open(CACHE).then(c => c.put(req, copy)); }
+    return r;
+  });
+  e.waitUntil(net.then(() => {}, () => {}));   // let the background download finish
+  const saved = () => caches.match(req).then(r => r || (req.mode === 'navigate' ? caches.match('index.html') : undefined));
+  e.respondWith(new Promise(resolve => {
+    let done = false;
+    const give = r => { if (!done && r) { done = true; resolve(r); } };
+    // the page itself waits up to 3 s for the newest version; small extra files (settings, icons) use the saved copy straight away
+    const timer = setTimeout(() => saved().then(give), req.mode === 'navigate' ? QUICK : 0);   // (no saved copy yet: keep waiting for the network)
+    net.then(r => { clearTimeout(timer); give(r); },
+             () => { clearTimeout(timer); saved().then(r => { if (r) give(r); else if (!done) { done = true; resolve(Response.error()); } }); });
+  }));
 });
 
 // ---- daily summary notification ----

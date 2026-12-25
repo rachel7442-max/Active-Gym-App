@@ -1204,8 +1204,14 @@ function clearOp(id){pendingOps.delete(id);try{db.transaction('sync','readwrite'
 let restoring=false;
 function scheduleSync(delay=1500){if(!CLOUD||!session||restoring)return;clearTimeout(syncTimer);syncTimer=setTimeout(()=>syncNow(),delay)}
 
+/* every request to the cloud has a time limit, so nothing can hang forever when the signal is bad or the server doesn't answer */
+const NET_LIMIT=window.NET_LIMIT_MS||20000,FILE_LIMIT=window.FILE_LIMIT_MS||120000;
+const NO_ANSWER='No answer from the cloud – check your internet and try again.';
+async function fetchT(url,opt={},ms=NET_LIMIT){const ac=new AbortController(),t=setTimeout(()=>ac.abort(),ms);
+  try{return await fetch(url,{...opt,signal:ac.signal})}
+  catch(e){clearTimeout(t);if(e.name==='AbortError'){const x=new Error(NO_ANSWER);x.timeout=true;throw x}throw e}}   // (the timer keeps guarding the reply's body; it does nothing once that's read)
 async function authCall(path,body){
-  const r=await fetch(CLOUD.url+'/auth/v1/'+path,{method:'POST',headers:{apikey:CLOUD.key,'Content-Type':'application/json'},body:JSON.stringify(body)});
+  const r=await fetchT(CLOUD.url+'/auth/v1/'+path,{method:'POST',headers:{apikey:CLOUD.key,'Content-Type':'application/json'},body:JSON.stringify(body)});
   const j=await r.json().catch(()=>({}));
   if(!r.ok){const e=new Error(j.error_description||j.msg||j.message||j.error||('Error '+r.status));e.status=r.status;throw e}
   return j}
@@ -1218,7 +1224,7 @@ async function accessToken(){
     catch(e){if(e.status>=400&&e.status<500){saveSession(null);render()}throw e}}
   return session.access_token}
 async function api(path,opt={}){
-  const r=await fetch(CLOUD.url+path,{...opt,headers:{apikey:CLOUD.key,Authorization:'Bearer '+await accessToken(),...(opt.headers||{})}});
+  const r=await fetchT(CLOUD.url+path,{...opt,headers:{apikey:CLOUD.key,Authorization:'Bearer '+await accessToken(),...(opt.headers||{})}},/\/storage\//.test(path)?FILE_LIMIT:NET_LIMIT);
   if(!r.ok)throw new Error(`${r.status} ${(await r.text()).slice(0,180)}`);return r}
 
 async function pushOps(){
@@ -1273,7 +1279,7 @@ async function retryBlobs(){let changed=false;
   return changed}
 async function checkClock(){   // learn how far this phone's clock is from the server's
   if(Date.now()-(+localStorage.getItem('ag_clockAt')||0)<6*3600e3)return;
-  try{const t0=Date.now(),r=await fetch(CLOUD.url+'/rest/v1/rpc/keep_alive',{method:'POST',headers:{apikey:CLOUD.key,'Content-Type':'application/json'},body:'{}'}),t1=Date.now();
+  try{const t0=Date.now(),r=await fetchT(CLOUD.url+'/rest/v1/rpc/keep_alive',{method:'POST',headers:{apikey:CLOUD.key,'Content-Type':'application/json'},body:'{}'}),t1=Date.now();
     const srv=Date.parse(await r.json());if(r.ok&&srv){clockOff=srv-(t0+t1)/2;localStorage.setItem('ag_clockOff',clockOff);localStorage.setItem('ag_clockAt',t1)}}catch(e){}}
 async function pullRows(){
   const k='ag_lastPull:'+session.user.id;let since=localStorage.getItem(k)||'1970-01-01T00:00:00Z',changed=false;
@@ -1288,11 +1294,11 @@ async function syncNow(manual){
   if(!CLOUD||!session||syncing||restoring||!accountReady())return;
   if(!navigator.onLine){syncState.status='offline';updateSyncUI();if(manual)toast('No internet – will sync later');return}
   syncing=true;syncState.status='syncing';updateSyncUI();
-  try{await checkClock();let pushErr=null;try{await pushOps()}catch(e){pushErr=e}
+  try{await checkClock();let pushErr=null;try{await pushOps()}catch(e){if(e.timeout)throw e;pushErr=e}   // no answer: don't wait again for the download
     const changed=(await pullRows())|(await retryBlobs());if(pushErr)throw pushErr;
     Object.assign(syncState,{status:'ok',error:'',last:Date.now()});localStorage.setItem('ag_lastSyncAt',syncState.last);
     if(changed){initLocs();refreshScreen()}if(manual)toast('Synced')}
-  catch(e){Object.assign(syncState,{status:'error',error:e.message});if(manual)alert('Could not sync: '+e.message)}
+  catch(e){Object.assign(syncState,{status:'error',error:e.timeout?'No answer from the cloud – will try again in a minute.':e.message});if(manual)alert(e.timeout?NO_ANSWER:'Could not sync: '+e.message)}
   finally{syncing=false;updateSyncUI();if(pendingOps.size&&syncState.status==='ok')scheduleSync(500)}}
 function refreshScreen(){const a=document.activeElement;if(sheetOpen||(a&&/INPUT|TEXTAREA|SELECT/.test(a.tagName)))return;view.tab==='todo'?keepText(render):render()}
 function updateSyncUI(){if(view.page==='cloud'||view.page==='more')refreshScreen()}
@@ -1371,7 +1377,7 @@ async function saveNewPass(){
   if(pw.length<6){err.textContent='Use at least 6 characters.';return}
   if(pw!==pw2){err.textContent="The two passwords aren't the same.";return}
   btn.disabled=true;btn.textContent='Saving…';
-  try{const r=await fetch(CLOUD.url+'/auth/v1/user',{method:'PUT',headers:{apikey:CLOUD.key,Authorization:'Bearer '+await accessToken(),'Content-Type':'application/json'},body:JSON.stringify({password:pw})});
+  try{const r=await fetchT(CLOUD.url+'/auth/v1/user',{method:'PUT',headers:{apikey:CLOUD.key,Authorization:'Bearer '+await accessToken(),'Content-Type':'application/json'},body:JSON.stringify({password:pw})});
     const j=await r.json().catch(()=>({}));if(!r.ok)throw new Error(j.msg||j.message||j.error_description||('Error '+r.status));
     const was=ui.newPass;ui.newPass=false;toast('Password changed');if(was==='change')render();else afterLogin()}
   catch(e){err.textContent=/same|different/i.test(e.message)?'Choose a password different from your old one.':/fetch|network/i.test(e.message)?'No internet connection.':e.message;btn.disabled=false;btn.textContent='Save new password'}}
@@ -1382,7 +1388,7 @@ async function handleAuthLink(){
   history.replaceState(null,'',appURL()+location.search);   // remove the tokens from the address bar
   if(h.get('error')){if(session)return;ui.forgot=true;ui.fgSent=false;ui.fgMsg='This link has expired or was already used. Send a new code below.';return}
   const tok=h.get('access_token');let user={};
-  try{const r=await fetch(CLOUD.url+'/auth/v1/user',{headers:{apikey:CLOUD.key,Authorization:'Bearer '+tok}});if(r.ok)user=await r.json()}catch(e){}
+  try{const r=await fetchT(CLOUD.url+'/auth/v1/user',{headers:{apikey:CLOUD.key,Authorization:'Bearer '+tok}});if(r.ok)user=await r.json()}catch(e){}
   if(!user.id)try{const j=JSON.parse(atob(tok.split('.')[1].replace(/-/g,'+').replace(/_/g,'/')));user={id:j.sub,email:j.email}}catch(e){}   // read it from the token itself
   if(!user.id){ui.forgot=h.get('type')==='recovery';ui.fgMsg='Something went wrong with that link. Check your internet and try again.';return}
   keepSession({access_token:tok,refresh_token:h.get('refresh_token'),expires_in:+h.get('expires_in')||3600,user});localStorage.removeItem('ag_skipLogin');ui.forgot=false;ui.fgSent=false;
