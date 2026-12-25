@@ -269,6 +269,7 @@ const ui={classLoc:'All',peopleLoc:'All',peopleQ:'',peopleSub:'students',waiverO
 const I={
  home:'<svg viewBox="0 0 24 24"><path d="M3.5 10.5 12 3.5l8.5 7V20a1 1 0 0 1-1 1H15v-6H9v6H4.5a1 1 0 0 1-1-1z"/></svg>',
  todo:'<svg viewBox="0 0 24 24"><rect x="3.5" y="3.5" width="17" height="17" rx="5"/><path d="m8.5 12 2.5 2.5 4.5-5"/></svg>',
+ pin:'<svg viewBox="0 0 24 24"><path d="M12 21s-6.5-5.6-6.5-11a6.5 6.5 0 0 1 13 0c0 5.4-6.5 11-6.5 11z"/><circle cx="12" cy="10" r="2.4"/></svg>',
  cal:'<svg viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="15.5" rx="3"/><path d="M3.5 10h17M8 3v4M16 3v4"/></svg>',
  users:'<svg viewBox="0 0 24 24"><circle cx="9" cy="8.5" r="3.5"/><path d="M3 20c.7-3.4 3-5.3 6-5.3s5.3 1.9 6 5.3"/><path d="M15.5 5.2a3.5 3.5 0 0 1 0 6.6M17.8 14.9c1.6.7 2.7 2.3 3.2 5.1"/></svg>',
  menu:'<svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></svg>',
@@ -392,14 +393,14 @@ const YAY=`<div class="calm"><div class="big">🎉</div><div class="t">Yay, all 
 
 /* ============ Navigation ============ */
 let sheetOpen=false,afterClose=null;
-function go(v){view=v;history.pushState(v,'');render();scrollTo(0,0)}
+function go(v){if(sheetOpen){closeSheet(()=>go(v));return}view=v;history.pushState(v,'');render();scrollTo(0,0)}
 function setTab(t){if(sheetOpen){closeSheet(()=>setTab(t));return}view={tab:t};history.replaceState(view,'');render();scrollTo(0,0)}
 function back(){history.back()}
 function openSheet(html){$('#sheet-body').innerHTML=html;$('#sheet').classList.add('open');$('#sheet .panel').scrollTop=0;   // always open at the top
   if(!sheetOpen){sheetOpen=true;history.pushState({...view,_sheet:1},'')}}
 function closeSheet(after){if(!sheetOpen){after&&after();return}afterClose=after||null;history.back()}
 window.addEventListener('popstate',e=>{
-  if(sheetOpen){sheetOpen=false;if(window.onSheetClose){const f=onSheetClose;onSheetClose=null;f()}$('#sheet').classList.remove('open');stopRec(true);render();const f=afterClose;afterClose=null;f&&f();return}
+  if(sheetOpen){sheetOpen=false;if(window.onSheetClose){const f=onSheetClose;onSheetClose=null;f()}$('#sheet').classList.remove('open');render();const f=afterClose;afterClose=null;f&&f();return}
   view=(e.state&&!e.state._sheet)?e.state:{tab:'today'};render();
 });
 function renderNav(){
@@ -1006,7 +1007,7 @@ function pagePayments(m){
 /* ============ MORE (menu) ============ */
 function pageMore(){
   const items=[[I.money,'Payments',`${esc(PAY_LOCS.join(', ')||'Off')} – who paid`,`go({tab:'today',page:'payments',month:'${monthOf(today())}'})`],
-   [I.cal,'Locations','Add, rename, colors, payments',`go({tab:'today',page:'locations'})`],
+   [I.pin,'Locations','Add, rename, colors, payments',`go({tab:'today',page:'locations'})`],
    [I.users,'Teacher pay','Classes taught and what I owe',`go({tab:'today',page:'teacherpay'})`],
    [I.list,'Attendance sheet','Who came on any day',`go({tab:'today',page:'bydate',date:'${today()}'})`],
    [I.file,'Documents','Drills, steps, waivers',`go({tab:'today',page:'docs'})`],
@@ -1098,18 +1099,23 @@ function download(name,data,type){const b=data instanceof Blob?data:new Blob([da
 const b2d=b=>new Promise(r=>{const f=new FileReader();f.onload=()=>r(f.result);f.readAsDataURL(b)});
 async function backupAll(){
   const out={app:'active-gymnastics',version:1,exported:new Date().toISOString()};
-  for(const s of STORES){out[s]=[];for(const x of D[s]){const y={...x};if(x.audio instanceof Blob)y.audio=await b2d(x.audio);if(x.blob instanceof Blob)y.blob=await b2d(x.blob);out[s].push(y)}}
+  for(const s of STORES){out[s]=[];for(const x of D[s]){const y={};for(const k in x)if(!k.startsWith('_'))y[k]=x[k];if(x.audio instanceof Blob)y.audio=await b2d(x.audio);if(x.blob instanceof Blob)y.blob=await b2d(x.blob);out[s].push(y)}}
   download(`active-gymnastics-backup-${today()}.json`,JSON.stringify(out),'application/json');
   S().lastBackup=Date.now();await saveS(true);render();toast('Backup downloaded');
 }
 async function restore(file){if(!file)return;
   try{const data=JSON.parse(await file.text());if(data.app!=='active-gymnastics')throw new Error('This is not a backup from this app');
    if(!confirm('Replace everything on this phone with this backup?'))return;
+   restoring=true;clearTimeout(syncTimer);
+   for(const s of STORES)for(const x of data[s]||[]){   // prepare everything before touching the phone's data
+     for(const k of Object.keys(x))if(k.startsWith('_'))delete x[k];   // old upload markers – files are uploaded again
+     if(typeof x.audio==='string')x.audio=await (await fetch(x.audio)).blob();if(typeof x.blob==='string')x.blob=await (await fetch(x.blob)).blob()}
    for(const s of STORES){for(const x of D[s])queueOp(s,x.id,'del',nowMs());await new Promise(r=>{const t=db.transaction(s,'readwrite');t.objectStore(s).clear();t.oncomplete=r});D[s]=[];
-     for(const x of data[s]||[]){if(typeof x.audio==='string')x.audio=await (await fetch(x.audio)).blob();if(typeof x.blob==='string')x.blob=await (await fetch(x.blob)).blob();await put(s,x)}}
+     for(const x of data[s]||[])await put(s,x)}
    initLocs();await saveS();toast('Restored');setTab('today');
-  }catch(e){alert('Could not restore: '+e.message)}}
-function csv(rows){return '﻿'+rows.map(r=>r.map(v=>{v=String(v??'');return /[",\n]/.test(v)?`"${v.replace(/"/g,'""')}"`:v}).join(',')).join('\r\n')}
+  }catch(e){alert('Could not restore: '+e.message)}
+  finally{restoring=false;scheduleSync(500)}}
+function csv(rows){return '﻿'+rows.map(r=>r.map(v=>{v=String(v??'');if(/^[=@\t\r]/.test(v)||/^[+\-]/.test(v)&&!/^[+\-][\d\s().\-]*$/.test(v))v="'"+v;return /[",\n]/.test(v)?`"${v.replace(/"/g,'""')}"`:v}).join(',')).join('\r\n')}
 const dlCSV=(n,rows)=>download(n,csv(rows),'text/csv;charset=utf-8');
 function studentRows(list){return [['Name','Status','Birthday','Age','Phone','Email','Address','Mother','Mother phone','Father','Father phone','Parent (old)','Emergency contact','Emergency phone','Medical','Class','Location','Day','Time','Waiver signed','Notes'],...list.map(s=>{const cs=classesOfStudent(s),j=f=>cs.map(f).join('; ');return[s.name,cs.length?'Active':'Not active',s.birthday,ageOf(s.birthday),s.phone,s.email,s.address,s.momName,s.momPhone,s.dadName,s.dadPhone,s.parent,s.emName,s.emPhone,s.medical,j(c=>c.name),[...new Set(cs.map(c=>c.location))].join('; '),j(c=>DAYS[c.day]),j(c=>c.start),cs.length&&cs.every(c=>c.waiver===false)?'Not needed':s.waiver?'Yes':'No',s.notes]})]}
 function exportList(){const loc=ui.peopleLoc==='All'?'all':ui.peopleLoc.replace(' ','-');dlCSV(`girls-${loc}.csv`,studentRows(filteredStudents().sort((a,b)=>classNames(a).localeCompare(classNames(b))||byName(a,b))));toast('List downloaded')}
@@ -1176,7 +1182,8 @@ const needLogin=()=>!!CLOUD&&!session&&!localStorage.getItem('ag_skipLogin');
 function queueOp(store,id,op,t){if(!CLOUD)return;const rec={id:store+'|'+id,store,recId:id,op,t};pendingOps.set(rec.id,rec);
   try{db.transaction('sync','readwrite').objectStore('sync').put(rec)}catch(e){}scheduleSync()}
 function clearOp(id){pendingOps.delete(id);try{db.transaction('sync','readwrite').objectStore('sync').delete(id)}catch(e){}}
-function scheduleSync(delay=1500){if(!CLOUD||!session)return;clearTimeout(syncTimer);syncTimer=setTimeout(()=>syncNow(),delay)}
+let restoring=false;
+function scheduleSync(delay=1500){if(!CLOUD||!session||restoring)return;clearTimeout(syncTimer);syncTimer=setTimeout(()=>syncNow(),delay)}
 
 async function authCall(path,body){
   const r=await fetch(CLOUD.url+'/auth/v1/'+path,{method:'POST',headers:{apikey:CLOUD.key,'Content-Type':'application/json'},body:JSON.stringify(body)});
@@ -1257,8 +1264,9 @@ async function pullRows(){
     for(const row of rows){if(await applyRow(row))changed=true;since=row.synced_at}
     localStorage.setItem(k,since);q=since;if(rows.length<500)break}
   return changed}
+const accountReady=()=>!!session&&localStorage.getItem('ag_uploadedAll')===session.user.id;   // this phone's data belongs to the signed-in account
 async function syncNow(manual){
-  if(!CLOUD||!session||syncing)return;
+  if(!CLOUD||!session||syncing||restoring||!accountReady())return;
   if(!navigator.onLine){syncState.status='offline';updateSyncUI();if(manual)toast('No internet – will sync later');return}
   syncing=true;syncState.status='syncing';updateSyncUI();
   try{await checkClock();let pushErr=null;try{await pushOps()}catch(e){pushErr=e}
@@ -1364,12 +1372,17 @@ async function handleAuthLink(){
 addEventListener('hashchange',async()=>{if(/access_token|error=/.test(location.hash)){await handleAuthLink();if(ui.linkLogin){ui.linkLogin=false;afterLogin()}else render()}});   // link opened while the app was already open
 async function wipePhone(){   // remove everything from this phone (not from the cloud)
   for(const st of [...STORES,'sync'])await new Promise(r=>{const t=db.transaction(st,'readwrite');t.objectStore(st).clear();t.oncomplete=r;t.onerror=r});
-  for(const st of STORES)D[st]=[];pendingOps.clear();initLocs()}
+  for(const st of STORES)D[st]=[];pendingOps.clear();initLocs();
+  Object.keys(localStorage).filter(k=>k.startsWith('ag_lastPull:')).forEach(k=>localStorage.removeItem(k))}   // so the next account downloads everything
 async function afterLogin(){
   const u=session.user.id,owner=localStorage.getItem('ag_uploadedAll');
   if(owner&&owner!==u){   // this phone holds a different account's data – never copy it into this account
     const has=STORES.some(st=>D[st].some(x=>st!=='settings'||x._u));
-    if(has&&!confirm(`This phone has data from a different account.\n\nTo sign in as ${session.user.email||'this account'}, that data will be removed from this phone (it stays safe in the other account's cloud).\n\nContinue?`)){saveSession(null);render();return}
+    const who=session.user.email||'this account',n=pendingOps.size;
+    if(n){   // some changes were never uploaded anywhere – don't pretend they're safe
+      if(!confirm(`This phone has data from a different account, and ${plural(n,'change')} on it ${n===1?'was':'were'} never uploaded to any cloud.\n\nTo sign in as ${who}, this phone's data must be removed.\n\nOK = download a backup file of it first, then continue\nCancel = don't sign in`)){saveSession(null);render();return}
+      try{await backupAll()}catch(e){alert('Could not make the backup: '+e.message);saveSession(null);render();return}}
+    else if(has&&!confirm(`This phone has data from a different account.\n\nTo sign in as ${who}, that data will be removed from this phone (it stays safe in the other account's cloud).\n\nContinue?`)){saveSession(null);render();return}
     await wipePhone();localStorage.setItem('ag_uploadedAll',u)}
   if(owner!==u){for(const st of STORES)for(const x of D[st])if(st!=='settings'||x._u)queueOp(st,x.id,'put',x._u||1);localStorage.setItem('ag_uploadedAll',u)}
   view={tab:'today'};history.replaceState(view,'');render();toast('Signed in');syncNow();setTimeout(dailyCheck,800)}
@@ -1390,12 +1403,18 @@ function signOut(){
   if(!confirm('Sign out? Your data stays on this phone and in the cloud.'))return;
   saveSession(null);view={tab:'today'};history.replaceState(view,'');render()}
 
+/* tapping a button twice quickly must not save twice */
+['addTodo','saveTodo','saveClass','saveStudent','saveTeacher','payTeacher','savePay','doImport','addDocs','savePlanNow','saveLoc','backupAll','restore'].forEach(n=>{
+  const f=window[n];if(typeof f!=='function')return;let busy=false;
+  window[n]=async function(...a){if(busy)return;busy=true;try{return await f.apply(this,a)}finally{busy=false}}});
+
 /* ============ Start ============ */
 (async()=>{
   loadSession();await handleAuthLink();
   try{db=await openDB();await loadAll();initLocs()}catch(e){document.body.innerHTML='<p style="padding:20px">Could not open the database: '+esc(e.message)+'</p>';return}
   navigator.storage?.persist?.();
   history.replaceState(view,'');render();
+  if(session&&!ui.newPass&&!accountReady())ui.linkLogin=true;   // e.g. the app was closed on the new-password screen
   if(ui.linkLogin){ui.linkLogin=false;afterLogin()}
   if('serviceWorker' in navigator&&location.protocol!=='file:')navigator.serviceWorker.register('sw.js').then(()=>{if(window.Notification?.permission==='granted')registerPeriodic()}).catch(()=>{});
   setTimeout(dailyCheck,600);
