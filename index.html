@@ -110,6 +110,8 @@ label.f{display:block;font-size:13px;font-weight:600;color:var(--mute);margin:16
 .round.send{background:var(--acc);color:#fff}
 @keyframes pulse{50%{box-shadow:0 0 0 7px rgba(217,68,90,.15)}}
 .lang{flex:none;padding:6px 6px;font-size:12px;font-weight:700;color:var(--mute)}
+.rpbtn{display:block;margin-top:8px;padding:4px 10px;border-radius:999px;font-size:13px;font-weight:600;color:var(--mute)}
+.rpbtn.on{background:var(--acc-soft);color:var(--acc)}
 .speak{flex:none;display:flex;align-items:center;gap:4px;padding:6px 10px;border-radius:999px;background:var(--acc-soft);color:var(--acc);font-size:13px;font-weight:600}
 .speak svg{width:17px;height:17px}
 .speak.on{background:var(--bad);color:#fff;animation:pulse 1.2s infinite}
@@ -267,7 +269,7 @@ function initLocs(){const s=S();if(!Array.isArray(s.locations))s.locations=DEFAU
 const METHODS=['Cash','Bit','PayBox','Transfer','Check'];
 const DAYS=['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'];
 const DOC_CATS=['Drills & steps','Liability waivers','Other'];
-const APP_VERSION=28;   // keep the same as the number in sw.js (active-gym-vNN)
+const APP_VERSION=29;   // keep the same as the number in sw.js (active-gym-vNN)
 const STORES=['students','teachers','classes','att','pay','tpay','todos','docs','settings','plans'];
 const D={}; let db;
 let view={tab:'today'};
@@ -460,26 +462,63 @@ function classRow(c,date){
     <div class="m">${dot(c.location)} ${esc(c.location)}${t?' · '+esc(t.name):''} · ${plural(n,'girl')}</div></div>${right}</button>`;
 }
 function pageToday(){
-  const t=today(),cl=classesOn(t),rem=getReminders().filter(r=>!(r.type==='att'&&r.today));
-  const todos=D.todos.filter(x=>!x.done&&(!x.due||x.due<=t)).sort(todoSort);
+  const t=today(),cl=classesOn(t),all=getReminders();
+  const att=all.filter(r=>r.type==='att');                                     // attendance to take (shows once a class has ended)
+  const later=cl.filter(c=>c.end>nowHM()&&!attOf(c.id,t));                       // classes still to come today
+  const dueTodos=D.todos.filter(x=>!x.done&&x.due&&x.due<=t).sort(todoSort);   // dated to-dos and repeating reminders due today or late
+  const anytime=D.todos.filter(x=>!x.done&&!x.due).sort(todoSort);
+  const other=all.filter(r=>r.type!=='att'&&r.type!=='todo');
+  const n=att.length+dueTodos.length;
   let h=header(greet(),fmtLong(t),`<button class="ibtn" onclick="go({tab:'today',page:'more'})" aria-label="More">${I.menu}</button>`);
-  h+=`<div class="sumrow"><span><b>${cl.length}</b> ${cl.length===1?'class':'classes'} today</span><span><b>${todos.length}</b> to-do${todos.length===1?'':'s'}</span>${rem.length?`<span><b>${rem.length}</b> reminder${rem.length===1?'':'s'}</span>`:''}</div>`;
+  h+=`<div class="sumrow"><span><b>${cl.length}</b> ${cl.length===1?'class':'classes'} today</span><span><b>${n}</b> on today's list</span>${other.length?`<span><b>${other.length}</b> reminder${other.length===1?'':'s'}</span>`:''}</div>`;
   h+=sec('Classes today',cl.length?cl.map(c=>classRow(c,t)).join(''):`<div class="empty">No classes today</div>`);
-  h+=rem.length?sec('Needs attention',remRows(rem)):YAY;
-  h+=sec('To-do',(todos.length?todos.slice(0,6).map(todoRow).join(''):`<div class="empty">Nothing on your list</div>`)+
-     (todos.length>6?`<button class="addrow" onclick="setTab('todo')">See all ${todos.length}</button>`:''));
+  const laterRows=later.map(c=>`<div class="r" style="opacity:.6"><span class="ric" style="--rc:#8D8697">${I.list}</span><div class="grow"><div class="t">Take attendance – ${esc(c.name)}</div><div class="m">Shows up here after ${esc(c.end)}</div></div></div>`).join('');
+  h+=sec("Today's list",(n?remRows(att)+dueTodos.map(todoRow).join(''):`<div class="calm"><div class="big">🎉</div><div class="t">Today's list is clear!</div></div>`)+laterRows);
+  if(other.length)h+=sec('Needs attention',remRows(other));
+  h+=sec('To-do · anytime',(anytime.length?anytime.slice(0,6).map(todoRow).join(''):`<div class="empty">Nothing on your list</div>`)+
+     (anytime.length>6?`<button class="addrow" onclick="setTab('todo')">See all ${anytime.length}</button>`:''));
   h+=`<button class="fab" onclick="setTab('todo');setTimeout(()=>$('#todoText')?.focus(),60)" aria-label="Add to-do">${I.plus}</button>`;
   return h;
 }
 function greet(){const h=new Date().getHours();return h<12?'Good morning':h<18?'Good afternoon':'Good evening'}
 
 /* ============ TO-DO (notes + voice) ============ */
+/* repeating reminders (e.g. "Pay teachers" on the 1st of every month): a to-do with a repeat rule;
+   ticking it moves its date to the next time instead of finishing it */
+const ord=n=>n+([,'st','nd','rd'][n%100>10&&n%100<14?0:n%10]||'th');
+const MONTH_NAMES=['January','February','March','April','May','June','July','August','September','October','November','December'];
+const daysIn=d=>new Date(d.getFullYear(),d.getMonth()+1,0).getDate();
+function repeatLabel(r){if(!r)return'';return r.every==='day'?'Every day':r.every==='week'?`Every ${DAYS[r.wd]}`:r.every==='month'?`Every month on the ${ord(r.md)}`:`Every year on ${r.md} ${MONTH_NAMES[r.m-1]}`}
+function occursOn(r,d){const x=parse(d),md=Math.min(r.md||1,daysIn(x));
+  return r.every==='day'||(r.every==='week'&&x.getDay()===r.wd)||(r.every==='month'&&x.getDate()===md)||(r.every==='year'&&x.getMonth()+1===r.m&&x.getDate()===md)}
+function nextOcc(r,after){let d=addDays(after,1);for(let i=0;i<400;i++){if(occursOn(r,d))return d;d=addDays(d,1)}return d}
+const firstOcc=(r,from)=>occursOn(r,from)?from:nextOcc(r,from);
+function openRepeat(target){   // target: 'new' (the to-do being typed) or a to-do's id
+  const cur=target==='new'?ui.todoRepeat:D.todos.find(x=>x.id===target)?.repeat;
+  const k=cur?.every||'',base=parse(today()),wd=cur?.wd??base.getDay(),md=cur?.md??base.getDate(),m=cur?.m??base.getMonth()+1;
+  const kinds=[['','Doesn\'t repeat'],['day','Every day'],['week','Every week'],['month','Every month'],['year','Every year']];
+  openSheet(`<h3>Repeat</h3>
+   <div class="pills" id="rpKind">${kinds.map(([v,l])=>`<button class="pill ${v===k?'on':''}" data-v="${v}" onclick="pick(this);rpShow()">${l}</button>`).join('')}</div>
+   <div id="rpWdBox"><label class="f">On</label><select id="rpWd" class="in">${DAYS.map((d,i)=>`<option value="${i}" ${i===wd?'selected':''}>${d}</option>`).join('')}</select></div>
+   <div id="rpMdBox"><label class="f">Day of the month</label><select id="rpMd" class="in">${Array.from({length:31},(_,i)=>`<option value="${i+1}" ${i+1===md?'selected':''}>${ord(i+1)}${i>=28?' (or the last day)':''}</option>`).join('')}</select></div>
+   <div id="rpMBox"><label class="f">Month</label><select id="rpM" class="in">${MONTH_NAMES.map((n,i)=>`<option value="${i+1}" ${i+1===m?'selected':''}>${n}</option>`).join('')}</select></div>
+   ${target==='new'?`<label class="f">Example</label><button class="addrow" onclick="rpPreset()">Pay teachers – the 1st of every month</button>`:''}
+   <div class="btns"><button class="btn" onclick="saveRepeat('${target}')">Done</button></div>`);
+  rpShow()}
+function rpShow(){const k=picked('rpKind')||'';$('#rpWdBox').style.display=k==='week'?'':'none';$('#rpMdBox').style.display=k==='month'||k==='year'?'':'none';$('#rpMBox').style.display=k==='year'?'':'none'}
+function readRepeat(){const k=picked('rpKind')||'';if(!k)return null;const r={every:k};
+  if(k==='week')r.wd=+$('#rpWd').value;if(k==='month'||k==='year')r.md=+$('#rpMd').value;if(k==='year')r.m=+$('#rpM').value;return r}
+async function saveRepeat(target){const r=readRepeat();
+  if(target==='new'){ui.todoRepeat=r;closeSheet(()=>keepText(render));return}
+  const x=D.todos.find(t=>t.id===target);x.repeat=r;if(r&&!(x.due&&occursOn(r,x.due)))x.due=firstOcc(r,today());
+  await put('todos',x);editTodo(target);toast(r?repeatLabel(r):'Doesn\'t repeat')}
+function rpPreset(){ui.todoRepeat={every:'month',md:1};ui.todoDue='';closeSheet(()=>{render();const t=$('#todoText');if(t){t.value='Pay teachers';t.focus()}})}
 function todoSort(a,b){const da=a.due||'9999',db_=b.due||'9999';return da.localeCompare(db_)||a.created-b.created}
 function dueLabel(d){if(!d)return'';const t=today();if(d<t)return`<div class="due late">Late · ${fmtDate(d)}</div>`;if(d===t)return`<div class="due today">Today</div>`;if(d===addDays(t,1))return`<div class="due later">Tomorrow</div>`;return`<div class="due later">${fmtDate(d)}</div>`}
 function todoRow(x){
   return `<div class="r ${x.done?'done':''}"><button class="circle ${x.done?'on':''}" onclick="toggleTodo('${x.id}')" aria-label="Done">${I.tick}</button>
    <div class="grow" onclick="editTodo('${x.id}')">${x.text?`<div class="txt" dir="auto">${esc(x.text)}</div>`:`<div class="txt">Voice note</div>`}
-   ${x.audio?`<button class="play" onclick="event.stopPropagation();playNote('${x.id}',this)">${I.playI}<span>${x.text?'Voice note':'Play'}</span></button>`:''}${x.done?'':dueLabel(x.due)}</div></div>`;
+   ${x.audio?`<button class="play" onclick="event.stopPropagation();playNote('${x.id}',this)">${I.playI}<span>${x.text?'Voice note':'Play'}</span></button>`:''}${x.done?'':dueLabel(x.due)}${x.repeat?`<div class="due later">↻ ${repeatLabel(x.repeat)}</div>`:''}</div></div>`;
 }
 function pageTodo(){
   const open=D.todos.filter(x=>!x.done).sort(todoSort),done=D.todos.filter(x=>x.done).sort((a,b)=>(b.doneAt||0)-(a.doneAt||0));
@@ -492,7 +531,8 @@ function pageTodo(){
    <div class="bar"><div class="when">${opts.map(([v,l])=>`<button class="${ui.todoDue===v?'on':''}" onclick="ui.todoDue='${v}';keepText(render)">${l}</button>`).join('')}
      <label class="${custom?'on':''}">${custom?fmtDate(ui.todoDue):'Date…'}<input type="date" style="position:absolute;inset:0;opacity:0" onchange="ui.todoDue=this.value;keepText(render)"></label></div>
     <button class="round mic" id="micBtn" onclick="toggleRec()" aria-label="Record voice note">${I.mic}</button>
-    <button class="round send" onclick="addTodo()" aria-label="Add">${I.up}</button></div></div>`;
+    <button class="round send" onclick="addTodo()" aria-label="Add">${I.up}</button></div>
+   <button class="rpbtn ${ui.todoRepeat?'on':''}" onclick="openRepeat('new')">↻ ${ui.todoRepeat?esc(repeatLabel(ui.todoRepeat))+' · change':'Repeat (e.g. every month)'}</button></div>`;
   h+=sec('',open.length?open.map(todoRow).join(''):`<div class="calm"><div class="big">🎉</div><div class="t">All done – nothing on your list!</div></div>`);
   if(done.length)h+=`<button class="addrow" style="color:var(--mute)" onclick="ui.showDone=!ui.showDone;keepText(render)">${ui.showDone?'Hide':'Show'} done (${done.length})</button>`+
     (ui.showDone?done.slice(0,50).map(todoRow).join('')+`<button class="addrow" style="color:var(--bad)" onclick="clearDone()">Clear done</button>`:'');
@@ -504,16 +544,20 @@ async function addTodo(){
   const text=($('#todoText').value||'').trim();
   if(rec&&rec.state==='recording')await stopRec();
   if(!text&&!pendingAudio){$('#todoText').focus();return}
-  await put('todos',{id:uid(),text,audio:pendingAudio||null,due:ui.todoDue||'',done:false,created:Date.now()});
-  pendingAudio=null;$('#todoText').value='';render();toast('Added');
+  const rp=ui.todoRepeat||null,due=rp?(ui.todoDue&&occursOn(rp,ui.todoDue)?ui.todoDue:firstOcc(rp,ui.todoDue||today())):(ui.todoDue||'');
+  await put('todos',{id:uid(),text,audio:pendingAudio||null,due,repeat:rp,done:false,created:Date.now()});
+  pendingAudio=null;ui.todoRepeat=null;$('#todoText').value='';render();toast(rp?`Added · ${repeatLabel(rp)}, next ${fmtDate(due)}`:'Added');
 }
-async function toggleTodo(id){const x=D.todos.find(t=>t.id===id);x.done=!x.done;x.doneAt=x.done?Date.now():null;await put('todos',x);keepText(render)}
+async function toggleTodo(id){const x=D.todos.find(t=>t.id===id);
+  if(x.repeat&&!x.done){startUndo('todos');const t=today();x.due=nextOcc(x.repeat,x.due&&x.due>t?x.due:t);x.lastDone=Date.now();await put('todos',x);keepText(render);offerUndo(`Done · next time ${fmtDate(x.due)}`);return}
+  x.done=!x.done;x.doneAt=x.done?Date.now():null;await put('todos',x);keepText(render)}
 async function clearDone(){if(!confirm('Delete all done items?'))return;startUndo('todos');for(const x of D.todos.filter(t=>t.done))await del('todos',x.id);render();offerUndo('Done items deleted')}
 function editTodo(id){
   const x=D.todos.find(t=>t.id===id);
   openSheet(`<h3>Edit</h3><label class="f">Text</label><textarea id="eText" class="in" rows="4" dir="auto">${esc(x.text)}</textarea>
    ${x.audio?`<label class="f">Voice note</label><audio controls src="${blobURL(x.audio)}"></audio><button class="addrow" style="color:var(--bad)" id="rmAudio" onclick="this.dataset.rm=1;this.textContent='Voice note will be removed'">Remove voice note</button>`:''}
    <label class="f">Date</label><input id="eDue" type="date" class="in" value="${x.due||''}">
+   <label class="f">Repeat</label><button class="addrow" onclick="const x=D.todos.find(t=>t.id==='${id}');x.text=$('#eText').value.trim();x.due=$('#eDue').value;openRepeat('${id}')">↻ ${x.repeat?esc(repeatLabel(x.repeat)):'Doesn\'t repeat'} – change</button>
    <div class="btns"><button class="btn danger" onclick="delTodo('${id}')">Delete</button><button class="btn" onclick="saveTodo('${id}')">Save</button></div>`);
 }
 async function saveTodo(id){const x=D.todos.find(t=>t.id===id);x.text=$('#eText').value.trim();x.due=$('#eDue').value;if($('#rmAudio')?.dataset.rm)x.audio=null;await put('todos',x);closeSheet()}

@@ -47,14 +47,15 @@ const ok=(name,cond,extra='')=>console.log((cond?'PASS ':'FAIL ')+name+(extra?' 
   const sync=p=>p.evaluate(async()=>{await syncNow();return {st:syncState.status,err:syncState.error,pend:pendingOps.size}});
 
   // ---- version + updated note
-  let p=await newPhone(()=>localStorage.setItem('ag_ver','27'));await p.goto(URLb,{waitUntil:'networkidle0'});await sleep(1200);
+  const VER=+require('fs').readFileSync(__dirname+'/app/sw.js','utf8').match(/active-gym-v(\d+)/)[1];
+  let p=await newPhone(()=>localStorage.setItem('ag_ver','1'));await p.goto(URLb,{waitUntil:'networkidle0'});await sleep(1200);
   const toastTxt=await p.evaluate(()=>[...document.querySelectorAll('.toast')].map(t=>t.textContent).join('|'));
-  ok('"App updated" note after an update',/App updated · version 28/.test(toastTxt),toastTxt);
+  ok('"App updated" note after an update',toastTxt.includes('App updated · version '+VER),toastTxt);
   const swv=require('fs').readFileSync(__dirname+'/app/sw.js','utf8').match(/active-gym-v(\d+)/)[1];
   ok('version in app matches sw.js',await p.evaluate(()=>APP_VERSION)===+swv,swv);
   await login(p,'alice@x.com');
   await p.evaluate(()=>go({tab:'today',page:'more'}));await sleep(300);
-  ok('version shown in the menu',/App version 28/.test(await p.$eval('#main',e=>e.innerText)));
+  ok('version shown in the menu',(await p.$eval('#main',e=>e.innerText)).includes('App version '+VER));
 
   // ---- set up data
   await p.evaluate(async()=>{await put('teachers',{id:'t1',name:'Dana',rate:100});await put('classes',{id:'c1',name:'Beginners',location:LOCS[0],day:4,start:'16:00',end:'17:00',teacherId:'t1',since:'2026-01-01'});
