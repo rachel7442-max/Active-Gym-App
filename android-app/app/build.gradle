@@ -1,0 +1,33 @@
+plugins { id 'com.android.application' }
+
+def keyProps = new Properties()
+def keyFile = rootProject.file('keys/signing.properties')
+if (keyFile.exists()) keyFile.withInputStream { keyProps.load(it) }
+
+android {
+    namespace 'com.activegymnastics.app'
+    compileSdk 35
+    defaultConfig {
+        applicationId 'com.activegymnastics.app'
+        minSdk 29
+        targetSdk 35
+        versionCode 1
+        versionName '1.0'
+    }
+    signingConfigs {
+        release {
+            if (keyFile.exists()) {
+                storeFile rootProject.file('keys/' + keyProps['storeFile'])
+                storePassword keyProps['password']
+                keyAlias keyProps['alias']
+                keyPassword keyProps['password']
+            }
+        }
+    }
+    buildTypes {
+        release { minifyEnabled false; signingConfig signingConfigs.release }
+    }
+    compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
+    buildFeatures { buildConfig true }
+}
+dependencies { implementation 'androidx.core:core:1.13.1' }

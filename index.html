@@ -283,7 +283,7 @@ function initLocs(){const s=S();if(!Array.isArray(s.locations))s.locations=DEFAU
 const METHODS=['Cash','Bit','PayBox','Transfer','Check'];
 const DAYS=['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'];
 const DOC_CATS=['Drills & steps','Liability waivers','Other'];
-const APP_VERSION=32;   // keep the same as the number in sw.js (active-gym-vNN)
+const APP_VERSION=33;   // keep the same as the number in sw.js (active-gym-vNN)
 const STORES=['students','teachers','classes','att','pay','tpay','todos','docs','settings','plans'];
 const D={}; let db;
 let view={tab:'today'};
@@ -625,12 +625,20 @@ function playNote(id,btn){
 }
 /* voice recording */
 /* dictation: speak and the words are typed into the to-do box */
+/* Android app: the same shape as the browser's speech recognition, done by Android */
+class NativeSR{constructor(){this.lang='en-US'}
+  start(){window.agDict=(type,v)=>{
+    if(type==='partial'||type==='final')this.onresult&&this.onresult({results:[[{transcript:v}]]});
+    else if(type==='error'){if(v!=='no-speech')this.onerror&&this.onerror({error:v})}
+    else if(type==='end'){window.agDict=null;this.onend&&this.onend()}};
+    NATIVE.dictStart(this.lang)}
+  stop(){NATIVE.dictStop()}}
 let dict=null;
 const dictLang=()=>localStorage.getItem('ag_dictLang')||(/^he|^iw/i.test(navigator.language||'')?'he-IL':'en-US');
 function toggleDictLang(){if(dict)dict.stop();localStorage.setItem('ag_dictLang',dictLang().startsWith('he')?'en-US':'he-IL');keepText(render);toast(dictLang().startsWith('he')?'Speak: Hebrew':'Speak: English')}
 function toggleDictate(){
   if(dict){dict.stop();return}
-  const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
+  const SR=window.SpeechRecognition||window.webkitSpeechRecognition||(NATIVE&&NATIVE.dictAvailable&&NATIVE.dictAvailable()?NativeSR:null);
   if(!SR){alert('Speaking to type isn\'t available on this phone.\n\nTip: tap the to-do box and press the microphone key on your keyboard – it types what you say.');$('#todoText')?.focus();return}
   const ta=$('#todoText'),base=ta&&ta.value.trim()?ta.value.trim()+' ':'';
   dict=new SR();dict.lang=dictLang();dict.interimResults=true;dict.continuous=true;
@@ -827,7 +835,7 @@ function pagePrint(cid,date,weeks){
   const box='<span class="pbox"></span>';
   const row=(s,i)=>`<tr><td class="pn">${i+1}</td><td class="pname" dir="auto">${s?esc(s.name):''}</td>${one?`<td class="pphone">${s?esc(s.phone||''):''}</td>`:''}${dates.map(()=>`<td class="pc">${box}</td>`).join('')}${pay?`<td class="ppay">${one?'₪ ______ &nbsp;Cash / Bit / ____':''}</td>`:''}${one?'<td class="pnote"></td>':''}</tr>`;
   return `<div class="noprint">${backHeader('Attendance sheet','Print it, or choose “Save as PDF” to download it.')}
-    <button class="btn" style="margin:14px 0 22px" onclick="window.print()">${I.print}Print or save as PDF</button></div>
+    <button class="btn" style="margin:14px 0 22px" onclick="doPrint()">${I.print}Print or save as PDF</button></div>
    <div class="paper"><div class="phead"><img src="icon-192.png" alt=""><div class="grow"><div class="ptitle" dir="auto">${esc(c.name)}</div>
      <div class="psub">Active Gymnastics · ${esc(c.location)} · ${DAYS[c.day]} ${c.start}–${c.end}</div></div>
      <div class="pdate">${one?fmtLong(first):`${dh(dates[0])} – ${dh(dates[dates.length-1])}`}</div></div>
@@ -1210,7 +1218,7 @@ function pageDocs(){
   const list=D.docs.filter(d=>ui.docCat==='All'||d.category===ui.docCat).sort((a,b)=>b.added-a.added);
   let h=backHeader('Documents');
   h+=`<div class="seg">${['All',...DOC_CATS].map(c=>`<button class="${ui.docCat===c?'on':''}" onclick="ui.docCat='${c}';render()">${c==='Liability waivers'?'Waivers':c==='Drills & steps'?'Drills':c}</button>`).join('')}</div>`;
-  h+=sec('',(list.length?list.map(d=>`<div class="r"><span style="color:var(--acc)">${I.file}</span>${d.blob instanceof Blob?`<a class="grow" href="${blobURL(d.blob)}" target="_blank" download="${esc(d.name)}" style="color:inherit;text-decoration:none">`:`<a class="grow" style="color:inherit;text-decoration:none;opacity:.6" onclick="syncNow(true)">`}<div class="t" dir="auto">${esc(d.name)}</div><div class="m">${esc(d.category)} · ${fmtDate(iso(new Date(d.added)))}${d.blob instanceof Blob?'':' · still downloading – tap to try again'}</div></a>
+  h+=sec('',(list.length?list.map(d=>`<div class="r"><span style="color:var(--acc)">${I.file}</span>${d.blob instanceof Blob?`<a class="grow" href="${blobURL(d.blob)}" target="_blank" download="${esc(d.name)}" data-doc="${esc(d.id)}" onclick="return openDoc(event,this.dataset.doc)" style="color:inherit;text-decoration:none">`:`<a class="grow" style="color:inherit;text-decoration:none;opacity:.6" onclick="syncNow(true)">`}<div class="t" dir="auto">${esc(d.name)}</div><div class="m">${esc(d.category)} · ${fmtDate(iso(new Date(d.added)))}${d.blob instanceof Blob?'':' · still downloading – tap to try again'}</div></a>
     <button class="mt" style="padding:8px" onclick="docMenu('${d.id}')">Edit</button></div>`).join(''):`<div class="empty">No files yet. Add your drills, steps and waiver forms.</div>`)+
     `<label class="addrow">${I.plus}Add files<input type="file" multiple hidden onchange="addDocs(this.files)"></label>`);
   return h;
@@ -1239,7 +1247,13 @@ function pageBackup(){const s=S();
    sec('Excel lists',[['Girls','exportStudents()'],['Attendance','exportAttendance()'],['Payments','exportAllPayments()'],['Teacher pay','exportTeachers()']]
      .map(([t,f])=>`<button class="r" onclick="${f}"><div class="grow t">${t}</div><span style="color:var(--acc)">${I.down}</span></button>`).join(''))+
    sec('Restore',`<label class="addrow" style="color:var(--bad)">Restore from a backup file<input type="file" accept=".json,application/json" hidden onchange="restore(this.files[0])"></label>`)}
-function download(name,data,type){const b=data instanceof Blob?data:new Blob([data],{type});const a=document.createElement('a');a.href=URL.createObjectURL(b);a.download=name;document.body.appendChild(a);a.click();setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove()},2000)}
+/* inside the Android app there is no browser to save, open or print files, so the app hands them to Android */
+const NATIVE=window.AGNative||null;
+const b64of=b=>b2d(b).then(u=>String(u).slice(String(u).indexOf(',')+1));
+async function nativeFile(how,name,b){try{const x=await b64of(b);return NATIVE[how](String(name||'file'),b.type||'application/octet-stream',x)}catch(e){alert('Couldn\'t handle the file: '+plainError(e));return false}}
+function openDoc(ev,id){if(!NATIVE)return true;ev.preventDefault();const d=(D.docs||[]).find(x=>x.id===id);if(d&&d.blob instanceof Blob)nativeFile('openFile',d.name,d.blob);return false}
+function doPrint(){if(NATIVE)NATIVE.print((($('.ptitle')||{}).textContent||'Attendance')+' – attendance');else window.print()}
+function download(name,data,type){const b=data instanceof Blob?data:new Blob([data],{type});if(NATIVE){nativeFile('saveFile',name,b);return}const a=document.createElement('a');a.href=URL.createObjectURL(b);a.download=name;document.body.appendChild(a);a.click();setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove()},2000)}
 const b2d=b=>new Promise(r=>{const f=new FileReader();f.onload=()=>r(f.result);f.readAsDataURL(b)});
 async function backupAll(){
   const out={app:'active-gymnastics',version:1,exported:new Date().toISOString()};
