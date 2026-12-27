@@ -269,7 +269,7 @@ function initLocs(){const s=S();if(!Array.isArray(s.locations))s.locations=DEFAU
 const METHODS=['Cash','Bit','PayBox','Transfer','Check'];
 const DAYS=['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'];
 const DOC_CATS=['Drills & steps','Liability waivers','Other'];
-const APP_VERSION=29;   // keep the same as the number in sw.js (active-gym-vNN)
+const APP_VERSION=30;   // keep the same as the number in sw.js (active-gym-vNN)
 const STORES=['students','teachers','classes','att','pay','tpay','todos','docs','settings','plans'];
 const D={}; let db;
 let view={tab:'today'};
@@ -1298,7 +1298,7 @@ async function accessToken(){
   return session.access_token}
 async function api(path,opt={}){
   const r=await fetchT(CLOUD.url+path,{...opt,headers:{apikey:CLOUD.key,Authorization:'Bearer '+await accessToken(),...(opt.headers||{})}},/\/storage\//.test(path)?FILE_LIMIT:NET_LIMIT);
-  if(!r.ok)throw new Error(`${r.status} ${(await r.text()).slice(0,180)}`);return r}
+  if(!r.ok){const e=new Error(`${r.status} ${(await r.text()).slice(0,300)}`);e.status=r.status;throw e}return r}
 
 async function pushOps(){
   const ops=[...pendingOps.values()];if(!ops.length)return;
@@ -1325,21 +1325,30 @@ async function pushOps(){
       else{data[bf+'Key']=null;
         if(obj._fk){removeKeys.push(obj._fk.split(':')[0]);delete obj._fk;await put(op.store,obj,true)}}}   // voice note / file was removed
     rows.push({user_id:uidv,store:op.store,id:obj.id,data,updated:obj._u||op.t,deleted:false})}
-  const saved=new Set();
-  for(let i=0;i<rows.length;i+=200){
-    const back=await (await api('/rest/v1/records?on_conflict=user_id,store,id&select=store,id',{method:'POST',headers:{'Content-Type':'application/json',Prefer:'resolution=merge-duplicates,return=representation'},body:JSON.stringify(rows.slice(i,i+200))})).json();
-    for(const r of back)saved.add(r.store+'|'+r.id)}
+  const saved=new Set(),bad=[];
+  const send=async list=>{const back=await (await api('/rest/v1/records?on_conflict=user_id,store,id&select=store,id',{method:'POST',headers:{'Content-Type':'application/json',Prefer:'resolution=merge-duplicates,return=representation'},body:JSON.stringify(list)})).json();
+    for(const r of back)saved.add(r.store+'|'+r.id)};
+  for(let i=0;i<rows.length;i+=200){const part=rows.slice(i,i+200);
+    try{await send(part)}
+    catch(e){if(!(e.status>=400&&e.status<500&&e.status!==401&&e.status!==403))throw e;   // the cloud refused this group: send one by one, so one bad change can't hold back the rest
+      for(const row of part){try{await send([row])}catch(e2){if(e2.timeout||!(e2.status>=400&&e2.status<500))throw e2;bad.push([row,e2])}}}}
+  const unsent=new Set(bad.map(([r])=>r.store+'|'+r.id));
   // rows the server refused (it already had a newer version): take the cloud's version so all phones agree
-  const refused=rows.filter(r=>!saved.has(r.store+'|'+r.id));
+  const refused=rows.filter(r=>!saved.has(r.store+'|'+r.id)&&!unsent.has(r.store+'|'+r.id));
   for(const r of refused){try{const [row]=await (await api(`/rest/v1/records?select=store,id,data,updated,deleted,synced_at&store=eq.${encodeURIComponent(r.store)}&id=eq.${encodeURIComponent(r.id)}`)).json();
     if(row){clearOp(r.store+'|'+r.id);await applyRow(row,true)}}catch(e){}}   // no cloud copy? keep it queued
   const done=new Set(rows.filter(r=>saved.has(r.store+'|'+r.id)).map(r=>r.store+'|'+r.id));
   for(const op of ops){const cur=pendingOps.get(op.id);if(done.has(op.id)&&cur&&cur.t===op.t&&cur.op===op.op)clearOp(op.id)}
   if(removeKeys.length)api('/storage/v1/object/files',{method:'DELETE',headers:{'Content-Type':'application/json'},body:JSON.stringify({prefixes:removeKeys})}).catch(()=>{});   // free up cloud space
   if(refused.length)refreshScreen();
-  if(failed.length)throw new Error('Could not upload '+failed.join('; ')+'. Everything else is synced. Delete that file or add a smaller copy.')
+  if(failed.length)throw new Error('Could not upload '+failed.join('; ')+'. Everything else is synced. Delete that file or add a smaller copy.');
+  if(bad.length){const [row,e]=bad[0],x=new Error(`The cloud refused ${plural(bad.length,'change')} (${bad.map(([r])=>itemName(r)).slice(0,3).join(', ')}). Everything else is synced.`);
+    x.stuck=true;x.detail=bad.map(([r,er])=>`${r.store}/${r.id}: ${er.message}`).join(' || ').slice(0,600);console.warn('Sync refused',x.detail);throw x}
 }
+const STORE_NAME={students:'girl',teachers:'teacher',classes:'class',att:'attendance',pay:'payment',tpay:'teacher payment',todos:'to-do',docs:'file',settings:'settings',plans:'lesson plan'};
+function itemName(row){const d=row.data||{},n=d.name||d.text||(row.store==='att'?(cls(d.classId)?.name||'')+' '+(d.date||''):'');return (STORE_NAME[row.store]||row.store)+(n?` “${String(n).slice(0,30)}”`:'')+(row.deleted?' (deleted)':'')}
 function plainError(e){const m=String(e?.message||e||'');
+  if(e?.stuck)return m;
   if(e?.timeout)return'No answer from the cloud – will try again in a minute.';
   if(/^Could not upload/.test(m))return m;
   if(/Failed to fetch|NetworkError|Load failed|network/i.test(m))return"Can't reach the cloud – check your internet. Your changes are safe on this phone.";
@@ -1393,7 +1402,7 @@ async function syncNow(manual){
     const changed=(await pullRows())|(await retryBlobs());if(pushErr)throw pushErr;
     Object.assign(syncState,{status:'ok',error:'',last:Date.now()});localStorage.setItem('ag_lastSyncAt',syncState.last);
     if(changed){initLocs();refreshScreen()}if(manual)toast('Synced')}
-  catch(e){Object.assign(syncState,{status:'error',error:plainError(e),detail:String(e.message).slice(0,200)});if(manual)alert(plainError(e))}
+  catch(e){Object.assign(syncState,{status:'error',error:plainError(e),detail:e.stuck?e.detail:String(e.message).slice(0,300)});if(manual)alert(plainError(e))}
   finally{syncing=false;updateSyncUI();if(pendingOps.size&&syncState.status==='ok')scheduleSync(500)}}
 function refreshScreen(){const a=document.activeElement;if(sheetOpen||(a&&/INPUT|TEXTAREA|SELECT/.test(a.tagName)))return;view.tab==='todo'?keepText(render):render()}
 function updateSyncUI(){if(view.page==='cloud'||view.page==='more')refreshScreen()}
@@ -1510,7 +1519,7 @@ function pageCloud(){
   let h=backHeader('Cloud sync','Supabase');
   if(!CLOUD)return h+sec('',`<div class="m" style="margin-top:8px">Cloud sync isn't set up yet. Put your Supabase Project URL and key in the file <b>config.js</b> (see the setup guide). Until then, everything is saved on this phone only.</div>`);
   if(!session)return h+sec('',`<div class="m" style="margin:8px 0 16px">You're not signed in, so your data is only on this phone.</div><button class="btn" onclick="localStorage.removeItem('ag_skipLogin');render()">Sign in</button>`);
-  const st=syncState.status==='error'?`<div class="badt" style="white-space:normal">Problem: ${esc(syncState.error)}</div>`:`<div class="${syncState.status==='ok'?'okt':'mt'}">${syncLabel()}</div>`;
+  const st=syncState.status==='error'?`<div class="badt" style="white-space:normal">Problem: ${esc(syncState.error)}</div>${syncState.detail&&syncState.detail!==syncState.error?`<div class="m" style="font-size:11px;word-break:break-all;margin-top:6px">Details for Claude: ${esc(syncState.detail)}</div>`:''}`:`<div class="${syncState.status==='ok'?'okt':'mt'}">${syncLabel()}</div>`;
   h+=sec('',`<div class="r"><div class="grow"><div class="t">${esc(session.user.email||'')}</div><div class="m">Signed in</div></div></div>
     <div class="r"><div class="grow">${st}${pendingOps.size?`<div class="m">${plural(pendingOps.size,'change')} waiting to upload</div>`:''}</div></div>`);
   h+=`<div class="m" style="margin:10px 0 16px">Everything syncs by itself when you're online. You can use the app with no internet – changes upload later. Sign in with the same email on another phone or computer to see the same data.</div>

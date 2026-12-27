@@ -1,5 +1,5 @@
 // Active Gymnastics – offline support + daily notifications
-const CACHE = 'active-gym-v29';
+const CACHE = 'active-gym-v30';
 const FILES = ['./', 'index.html', 'config.js', 'manifest.json', 'icon-192.png', 'icon-512.png', 'icon-maskable.png', 'apple-touch-icon.png'];
 
 self.addEventListener('install', e => {
