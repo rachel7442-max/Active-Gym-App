@@ -14,6 +14,8 @@ function handle(r){const u=new URL(r.url()),m=r.method(),path=u.pathname,uid=use
   if(path==='/auth/v1/token'){const b=JSON.parse(r.postData());return J(200,{access_token:'TOK_'+b.email.split('@')[0],refresh_token:'R',expires_in:3600,user:{id:b.email.split('@')[0],email:b.email}})}
   if(path==='/rest/v1/records'&&m==='POST'){const rows=JSON.parse(r.postData()),out=[];
     if(rows.some(x=>x.data&&x.data.name==='BAD'))return J(400,{code:'22P02',message:'invalid input syntax (pretend)'});
+    if(/\\u0000/.test(r.postData()))return J(400,{code:'22P05',message:'unsupported Unicode escape sequence'});   // like real Postgres
+    if(/\\ud[89ab][0-9a-f]{2}(?!\\ud[c-f])/i.test(r.postData()))return J(400,{code:'22P02',message:'Unicode low surrogate must follow a high surrogate'});
     for(const row of rows){const k=uid+'|'+row.store+'|'+row.id,old=DB.get(k);
       if(old&&row.updated<old.updated)continue;   // the trigger
       DB.set(k,{...row,user_id:uid,synced_at:new Date(Date.now()+(++seq)).toISOString()});out.push({store:row.store,id:row.id})}
@@ -54,4 +56,11 @@ const ok=(name,cond,extra='')=>console.log((cond?'PASS ':'FAIL ')+name+(extra?' 
   await p.evaluate(async()=>{const s=stu('bad');s.name='Fixed';await put('students',s)});
   const r2=await p.evaluate(async()=>{await syncNow();return {st:syncState.status,pend:pendingOps.size}});
   ok('once fixed, it uploads and the problem clears',r2.st==='ok'&&r2.pend===0&&DB.has('alice|students|bad'));
+  // the real bug: invisible NUL character / broken emoji in text saved by an older version
+  await p.evaluate(async()=>{const bad={id:'nul',name:'Shira\u0000 Levi',notes:'hi \uD83D'};D.students.push(bad);queueOp('students','nul','put',nowMs());clearTimeout(syncTimer)});
+  const r3=await p.evaluate(async()=>{await syncNow();return {st:syncState.status,pend:pendingOps.size,err:syncState.error}});
+  const up=DB.get('alice|students|nul');
+  ok('text with the invisible NUL character / broken emoji now uploads (cleaned)',r3.st==='ok'&&r3.pend===0&&up&&up.data.name==='Shira Levi'&&up.data.notes==='hi \uFFFD',r3.err+' '+(up&&JSON.stringify(up.data)));
+  await p.evaluate(async()=>{await put('todos',{id:'tt',text:'call\u0000 mom',due:'',done:false,created:1})});
+  ok('new text is cleaned when saved on the phone',await p.evaluate(()=>D.todos.find(t=>t.id==='tt').text==='call mom'));
   await b.close()})().catch(e=>{console.error(e);process.exit(1)});

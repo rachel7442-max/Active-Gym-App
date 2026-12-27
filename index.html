@@ -269,7 +269,7 @@ function initLocs(){const s=S();if(!Array.isArray(s.locations))s.locations=DEFAU
 const METHODS=['Cash','Bit','PayBox','Transfer','Check'];
 const DAYS=['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'];
 const DOC_CATS=['Drills & steps','Liability waivers','Other'];
-const APP_VERSION=30;   // keep the same as the number in sw.js (active-gym-vNN)
+const APP_VERSION=31;   // keep the same as the number in sw.js (active-gym-vNN)
 const STORES=['students','teachers','classes','att','pay','tpay','todos','docs','settings','plans'];
 const D={}; let db;
 let view={tab:'today'};
@@ -351,7 +351,15 @@ function openDB(){return new Promise((res,rej)=>{const r=indexedDB.open('active-
 function getAll(store){return new Promise((res,rej)=>{const q=db.transaction(store).objectStore(store).getAll();q.onsuccess=()=>res(q.result);q.onerror=()=>rej(q.error)})}
 // silent=true: change came from the cloud (or is internal), so don't upload it again
 let clockOff=+localStorage.getItem('ag_clockOff')||0;const nowMs=()=>Math.round(Date.now()+clockOff);   // phone time corrected to the server's (a wrong phone clock can't win or lose edits)
-function put(store,obj,silent){if(!silent){obj._u=nowMs();queueOp(store,obj.id,'put',obj._u)}
+/* text the cloud can't store: the invisible NUL character (Supabase error 22P05) and half-broken emoji.
+   Cleaned from everything saved and uploaded, wherever it came from (keyboard, paste, import). */
+const BAD_TEXT=/\u0000|[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+const cleanText=t=>BAD_TEXT.test(t)?(BAD_TEXT.lastIndex=0,t.replace(BAD_TEXT,m=>m==='\u0000'?'':'\uFFFD')):t;
+function cleanDeep(v){if(typeof v==='string'){BAD_TEXT.lastIndex=0;return cleanText(v)}
+  if(!v||typeof v!=='object'||v instanceof Blob)return v;
+  if(Array.isArray(v)){for(let i=0;i<v.length;i++)v[i]=cleanDeep(v[i]);return v}
+  for(const k of Object.keys(v)){const c=cleanDeep(v[k]),nk=typeof k==='string'?(BAD_TEXT.lastIndex=0,cleanText(k)):k;if(nk!==k)delete v[k];v[nk]=c}return v}
+function put(store,obj,silent){cleanDeep(obj);if(!silent){obj._u=nowMs();queueOp(store,obj.id,'put',obj._u)}
   const i=D[store].findIndex(x=>x.id===obj.id);if(i>=0)D[store][i]=obj;else D[store].push(obj);
   return new Promise((res,rej)=>{const t=db.transaction(store,'readwrite');t.objectStore(store).put(obj);t.oncomplete=res;t.onerror=()=>{alert('Could not save: '+t.error);rej(t.error)}})}
 function del(store,id,silent){if(!silent)queueOp(store,id,'del',nowMs());D[store]=D[store].filter(x=>x.id!==id);
@@ -1314,6 +1322,7 @@ async function pushOps(){
     if(!obj){rows.push({user_id:uidv,store:op.store,id:op.recId,data:{},updated:op.t,deleted:true});if(bf)removeKeys.push(`${uidv}/${op.store}/${op.recId}`);continue}
     const data={};
     for(const k in obj)if(!k.startsWith('_')&&k!==bf)data[k]=obj[k];
+    cleanDeep(data);
     if(op.store==='settings')DEVICE_KEYS.forEach(k=>delete data[k]);
     if(bf){const b=obj[bf];
       if(b instanceof Blob){const key=`${uidv}/${op.store}/${obj.id}`;
