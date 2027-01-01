@@ -286,7 +286,7 @@ function initLocs(){const s=S();if(!Array.isArray(s.locations))s.locations=DEFAU
 const METHODS=['Cash','Bit','PayBox','Transfer','Check'];
 const DAYS=['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'];
 const DOC_CATS=['Drills & steps','Liability waivers','Other'];
-const APP_VERSION=36;   // keep the same as the number in sw.js (active-gym-vNN)
+const APP_VERSION=37;   // keep the same as the number in sw.js (active-gym-vNN)
 const STORES=['students','teachers','classes','att','pay','tpay','todos','docs','settings','plans','tday','mail'];   // tday: a teacher's day changed by hand · mail: hours that teachers emailed
 const D={}; let db;
 let view={tab:'today'};
@@ -490,6 +490,7 @@ const mailHours=m=>{const l=parseHours(m.text,m.at);if(l.length)return l;
 const normMail=x=>String(x||'').trim().toLowerCase();
 const mailTeacher=m=>(m.tid&&tea(m.tid))||D.teachers.find(t=>[...String(t.email||'').split(/[,;\s]+/),...(t.mails||[])].some(e=>e&&normMail(e)===normMail(m.from)))||null;
 const mailProblem=m=>m.ok?'':!mailTeacher(m)?'who':!mailHours(m).length?'read':'';
+const mailSnippet=m=>{const x=String(m.text||'').replace(/\s+/g,' ').trim()||'(empty email)';return x.length>140?x.slice(0,140)+'…':x};
 function teacherDays(tid){
   const t=tea(tid),days=new Map(),get=d=>{let x=days.get(d);if(!x)days.set(d,x={date:d,ses:[],mails:[]});return x};
   for(const a of D.att)if(!a.off&&((a.teacherId===tid&&a.teacherCame)||isSub(a,tid)))get(a.date).ses.push(a);
@@ -526,8 +527,9 @@ function getReminders(){
     if(uc.length)r.push({type:'pay',text:`${plural(uc.length,'girl')} still to pay for ${fmtMonth(m).split(' ')[0]}`,sub:'Girls usually pay at the end of the month',act:`go({tab:'today',page:'payments',month:'${m}'})`})}
   const nw=activeStudents().filter(missingWaiver);
   if(nw.length)r.push({type:'waiver',text:`${plural(nw.length,'girl')} without a liability waiver`,sub:esc(nw.slice(0,3).map(x=>x.name).join(', '))+(nw.length>3?'…':''),act:`openWaivers()`});
-  const toCheck=D.mail.filter(mailProblem).length;
-  if(toCheck)r.push({type:'hours',text:`${plural(toCheck,'hours email')} to check`,sub:`The app needs your help to read ${toCheck===1?'it':'them'}`,act:`go({tab:'today',page:'teacherpay'})`});
+  const toCheck=D.mail.filter(mailProblem).sort((a,b)=>b.at-a.at);   // hours emails the app couldn't read or match: each one with what it says
+  for(const m of toCheck.slice(0,5))r.push({type:'hours',text:`${mailProblem(m)==='who'?'Who sent this hours email?':"Couldn't read an hours email"}`,sub:`${esc(mailTeacher(m)?.name||m.name||m.from)} · ${fmtDate(iso(new Date(m.at)))}<br>“${esc(mailSnippet(m))}”`,act:`openMail('${esc(m.id)}')`});
+  if(toCheck.length>5)r.push({type:'hours',text:`${plural(toCheck.length-5,'more hours email')} to check`,sub:'',act:`go({tab:'today',page:'teacherpay'})`});
   const hasData=D.students.length+D.todos.length+D.classes.length>0;
   if(session){const old=[...pendingOps.values()].reduce((a,o)=>{const t=+o.t;return Number.isFinite(t)&&t>0?Math.min(a,t):a},Infinity);   // changes not in the cloud for over a day
     if(pendingOps.size&&nowMs()-old>864e5)r.push({type:'sync',text:`${plural(pendingOps.size,'change')} haven't reached the cloud since ${fmtDate(iso(new Date(old)))}`,sub:syncState.status==='error'?esc(syncState.error):'Open Cloud sync and tap Sync now',act:`go({tab:'today',page:'cloud'})`})}
@@ -1136,8 +1138,14 @@ function editTeacher(id){
    <label class="f">Notes about her</label><textarea id="tNotes" class="in" rows="2" dir="auto" placeholder="Anything to remember about this teacher">${esc(t.notes)}</textarea>
    <div class="btns">${id?`<button class="btn danger" onclick="delTeacher('${id}')">Delete teacher</button>`:''}<button class="btn ${id?'ghost':''}" onclick="saveTeacher(${id?`'${id}'`:''})">Save</button></div>`;
   if(pays.length)h+=sec('Payments',pays.map(p=>`<div class="r"><div class="grow">${fmtDate(p.date)} · ${esc(p.method)}${p.note?`<div class="m" dir="auto">“${esc(p.note)}”</div>`:''}</div><b>${money(p.amount)}</b><button class="mt" style="padding:8px" onclick="delTPay('${p.id}','${id}')">✕</button></div>`).join(''));
+  if(id)h+=teacherMails(id,10);
   openSheet(h);
 }
+/* her emails, by the day each one arrived */
+function teacherMails(tid,n){const l=D.mail.filter(m=>mailTeacher(m)?.id===tid).sort((a,b)=>b.at-a.at);if(!l.length)return'';
+  return `<div id="mailList">${sec(`Her emails · ${l.length}`,l.slice(0,n).map(m=>{const d=iso(new Date(m.at)),hs=mailHours(m),other=hs.filter(x=>x.date!==d).map(x=>fmtDate(x.date));
+    return `<button class="r" onclick="openMail('${esc(m.id)}')"><div class="grow"><div class="t">${fmtDate(d)} · ${new Date(m.at).toTimeString().slice(0,5)}</div><div class="m" dir="auto" style="word-break:break-word">“${esc(mailSnippet(m))}”</div>${other.length?`<div class="m">For ${other.join(', ')}</div>`:''}</div>${hs.length?`<span class="okt">${fmtH(hs.reduce((a,x)=>a+x.t+x.a,0))}</span>`:m.ok?'<span class="mt">Filled in by you</span>':'<span class="badt">Not read</span>'}<span class="chev">${I.chev}</span></button>`}).join('')+
+    (l.length>n?`<button class="addrow" onclick="$('#mailList').outerHTML=teacherMails('${tid}',999)">See all ${l.length} emails</button>`:''))}</div>`}
 async function saveTeacher(id){const name=$('#tName').value.trim();if(!name){$('#tName').focus();return}
   const t=id?tea(id):{id:uid()};Object.assign(t,{name,phone:$('#tPhone').value.trim(),email:$('#tEmail').value.trim(),birthday:$('#tBirth').value,notes:$('#tNotes').value.trim()});
   const hT=$('#tHrT').value,hA=$('#tHrA').value,c=ratesOf(t).pop(),from=$('#tFrom').value||today();
