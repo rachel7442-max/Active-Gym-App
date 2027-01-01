@@ -128,6 +128,7 @@ public class MainActivity extends Activity {
         super.onDestroy();
     }
 
+    final java.util.concurrent.atomic.AtomicBoolean mailBusy = new java.util.concurrent.atomic.AtomicBoolean();
     boolean askedInSettings;
 
     /** Tells the page whether notifications may be shown. */
@@ -318,6 +319,31 @@ public class MainActivity extends Activity {
     class Bridge {
         @JavascriptInterface
         public String version() { return BuildConfig.VERSION_NAME; }
+
+        /** Hours by email: the Yahoo sign-in can be set or removed by the page, never read back. */
+        @JavascriptInterface
+        public boolean mailSave(String user, String password) {
+            try { MailBox.save(MainActivity.this, user, password); return true; } catch (Exception e) { return false; }
+        }
+
+        @JavascriptInterface
+        public String mailUser() { return MailBox.user(MainActivity.this); }
+
+        @JavascriptInterface
+        public void mailForget() { MailBox.forget(MainActivity.this); }
+
+        /** Reads the inbox in the background; the answer goes to agMail() in the page. */
+        @JavascriptInterface
+        public void mailCheck(String subject, int days) {
+            if (subject == null || subject.trim().length() < 3 || !mailBusy.compareAndSet(false, true)) return;
+            new Thread(() -> {
+                String answer;
+                try { answer = MailBox.check(MainActivity.this, subject.trim(), days, BuildConfig.DEBUG ? getIntent().getStringExtra("imap") : null).toString(); }
+                catch (Exception e) { answer = "{\"error\":\"other\"}"; }
+                finally { mailBusy.set(false); }
+                js("window.agMail&&window.agMail(" + JSONObject.quote(answer) + ")");
+            }).start();
+        }
 
         /** Times and texts of the daily notifications, from the page. */
         @JavascriptInterface

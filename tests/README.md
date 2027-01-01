@@ -17,6 +17,7 @@ It should end with `ALL TESTS PASSED`.
 | test-swipe.js | Swipe down to close pop-ups; Speak to type a to-do |
 | test-batch4.js | "Didn't come", Excel files with a wrong name, cleaning unreadable entries, notification texts |
 | test-batch5.js | Hourly teacher pay, hours by email, changing a day, "Class didn't happen" |
+| test-android-mail.js | Reading hours emails on a pretend phone (run by hand) |
 | test-android-notif.js | Morning and afternoon notifications on a pretend phone (run by hand, like test-android.js) |
 | test-csp-import.js | Excel import and file links with the safety layer on |
 

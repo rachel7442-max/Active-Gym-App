@@ -64,5 +64,18 @@ await p.evaluate(()=>{ui.peopleSub='teachers';setTab('people')});await sleep(200
 ok('"Hours by email" opens from People → Teachers',await p.evaluate(()=>view.page==='mailsetup'&&view.tab==='people'));
 for(const pg of ['teacherpay','mailsetup'])ok(pg+': nothing sticks out sideways',await p.evaluate(async pg=>{go({tab:'today',page:pg});await new Promise(r=>setTimeout(r,200));return document.documentElement.scrollWidth<=innerWidth},pg));
 await p.evaluate(()=>{window.dl='';window.download=(n,d)=>{dl=d};exportTeachers();exportTeacherList()});
-require('fs').writeFileSync(process.env.GS_OUT||require('os').tmpdir()+'/ag-gmail.js',await p.evaluate(()=>{S().mailSubject='Gym hours';return mailScript('a'.repeat(48))}));
+ok('without the phone app: explains to set it up on the phone',await p.evaluate(()=>{go({tab:'people',page:'mailsetup'});return /in the app on your phone/.test(document.querySelector('#main').innerText)}));
+// ---- with the Android app: reading Yahoo
+const q2=await b.newPage();await q2.setViewport({width:360,height:800});q2.on('pageerror',e=>errs.push(e.message));q2.on('dialog',d=>d.accept());
+await q2.evaluateOnNewDocument(()=>{localStorage.setItem('ag_skipLogin','1');window.BOX={user:'',calls:[],mails:[],error:''};window.AGNative={mailUser:()=>BOX.user,mailSave:(u,p)=>{BOX.user=u;BOX.pw=p;return true},mailForget:()=>{BOX.user=''},mailCheck:(s,d)=>{BOX.calls.push([s,d]);setTimeout(()=>agMail(JSON.stringify(BOX.error?{error:BOX.error}:{mails:BOX.mails})),50)},dictAvailable:()=>false};
+  Object.defineProperty(navigator,'serviceWorker',{get:()=>({register:()=>Promise.reject(),ready:new Promise(()=>{}),addEventListener(){},getRegistration:()=>Promise.resolve(null)})})});
+await p.close();await q2.goto('http://127.0.0.1:8766/index.html',{waitUntil:'networkidle0'});await sleep(1800);await q2.evaluate(async()=>{if(sheetOpen){closeSheet();await new Promise(r=>setTimeout(r,300))}for(const m of [...D.mail])await del('mail',m.id)});
+ok('not connected: the inbox is not touched',await q2.evaluate(()=>BOX.calls.length===0));await q2.evaluate(()=>go({tab:'people',page:'mailsetup'}));await sleep(200);await q2.screenshot({path:'t_yahoo.png'});
+await q2.evaluate(()=>{BOX.mails=[{id:'yA',from:'dana@mail.com',name:'Dana',subject:'Gym hours',text:'5',at:Date.now()}];$('#ymUser').value='me@yahoo.com';$('#ymPass').value='abcd efgh ijkl mnop';saveMailbox()});await sleep(500);
+ok('connect: spaces removed, 14 days read, email arrives',await q2.evaluate(()=>BOX.pw==='abcdefghijklmnop'&&BOX.calls[0].join()==='Gym hours,14'&&D.mail.length===1&&/Connected/.test(document.querySelector('#main').innerText)));
+ok('her pay is worked out from it',await q2.evaluate(()=>teacherDays('t1').some(x=>x.date===today()&&x.src==='mail'&&x.t===5)));await q2.screenshot({path:'t_yahoo2.png'});
+await q2.evaluate(()=>readMail(true));await sleep(300);ok('read again: no doubles',await q2.evaluate(()=>D.mail.length===1));
+await q2.evaluate(()=>{mailState.ok=Date.now()-20*864e5;readMail(true)});await sleep(300);ok('phone off for 20 days: goes back further',await q2.evaluate(()=>BOX.calls.at(-1)[1]>=22));
+await q2.evaluate(()=>delMail('yA'));await sleep(500);await q2.evaluate(()=>readMail(true));await sleep(300);ok('a deleted email does not come back',await q2.evaluate(()=>D.mail.length===0));
+await q2.evaluate(()=>{BOX.error='password';readMail(true)});await sleep(300);ok('a refused sign-in is explained',await q2.evaluate(()=>/Yahoo refused/.test(document.querySelector('#main').innerText)));
 ok('no page errors',!errs.length,errs.join(' | '));await b.close()})().catch(e=>{console.error('FAIL crashed',e);process.exit(1)});

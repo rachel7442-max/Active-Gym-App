@@ -1,0 +1,14 @@
+// Checks reading hours emails on a pretend phone (emulator). Usage: node test-android-mail.js local|yahoo
+// local: a pretend mail server on port 3143 (app opened with --es imap localhost:3143). yahoo: the real server with a wrong password.
+const WebSocket=require('ws');const sleep=ms=>new Promise(r=>setTimeout(r,ms));let fails=0;const ok=(n,c,x='')=>{console.log((c?'PASS ':'FAIL ')+n+(x!==''?'  ['+x+']':''));if(!c)fails++};
+(async()=>{const list=await(await fetch('http://localhost:9333/json')).json(),ws=new WebSocket(list.find(x=>x.type==='page'&&x.url.includes('localhost:8766')).webSocketDebuggerUrl);await new Promise(r=>ws.on('open',r));
+let id=0;const wait={};ws.on('message',m=>{const d=JSON.parse(m);wait[d.id]?.(d)});const ev=e=>new Promise(r=>{const i=++id;wait[i]=d=>r(d.result?.exceptionDetails?'ERR '+d.result.exceptionDetails.exception?.description:d.result?.result?.value);ws.send(JSON.stringify({id:i,method:'Runtime.evaluate',params:{expression:e,awaitPromise:true,returnByValue:true}}))});
+for(let i=0;i<15&&await ev('hasMail&&!!db')!==true;i++)await sleep(1000);ok('page sees the mail bridge',await ev('hasMail&&!!db')===true);
+await ev(`(async()=>{localStorage.setItem('ag_skipLogin','1');window.confirm=()=>true;if(sheetOpen){closeSheet();await new Promise(r=>setTimeout(r,400))}for(const m of [...D.mail])await del('mail',m.id);await put('teachers',{id:'et',name:'Dana',email:'dana@mail.com',rates:[{from:'2026-01-01',t:100,a:50}]});mailState={};go({tab:'people',page:'mailsetup'})})()`);await sleep(500);
+const go=async pw=>{for(let i=0;i<30&&await ev('!!ui.mailBusy')===true;i++)await sleep(1000);
+  const e=await ev("(async()=>{for(let i=0;i<5&&(sheetOpen||view.page!=='mailsetup');i++){if(sheetOpen)closeSheet();await new Promise(r=>setTimeout(r,500));if(view.page!=='mailsetup')go({tab:'people',page:'mailsetup'})}})()");if(e)console.log(e);
+  const x=await ev(`NATIVE.mailForget();mailState={};render();$('#ymUser').value='me@yahoo.com';$('#ymPass').value='${pw}';saveMailbox()`);if(x)console.log(x);for(let i=0;i<35&&await ev('!!ui.mailBusy')===true;i++)await sleep(1000)};
+if(process.argv[2]==='local'){await go('abcd efgh ijkl mnop');ok('hours emails arrive on the phone',await ev('D.mail.length')===3,await ev('D.mail.length+" "+JSON.stringify(mailState)'));
+ ok('3 teaching + 2 assistant = 400',await ev("teacherDays('et').find(x=>x.src==='mail')?.sum")===400);ok('Hebrew email is read',await ev("D.mail.some(m=>m.text==='5 שעות')")===true);await go('wrongwrong');ok('wrong password is explained',await ev('mailState.error')==='password',await ev('JSON.stringify(mailState)'))}
+else{await go('wrongwrongwrong1');console.log('real Yahoo with a wrong password →',await ev('JSON.stringify(mailState)'))}
+await ev('NATIVE.mailForget()');process.exit(fails?1:0)})().catch(e=>{console.error('CRASH',e);process.exit(2)});

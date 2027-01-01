@@ -286,7 +286,7 @@ function initLocs(){const s=S();if(!Array.isArray(s.locations))s.locations=DEFAU
 const METHODS=['Cash','Bit','PayBox','Transfer','Check'];
 const DAYS=['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'];
 const DOC_CATS=['Drills & steps','Liability waivers','Other'];
-const APP_VERSION=35;   // keep the same as the number in sw.js (active-gym-vNN)
+const APP_VERSION=36;   // keep the same as the number in sw.js (active-gym-vNN)
 const STORES=['students','teachers','classes','att','pay','tpay','todos','docs','settings','plans','tday','mail'];   // tday: a teacher's day changed by hand · mail: hours that teachers emailed
 const D={}; let db;
 let view={tab:'today'};
@@ -1018,7 +1018,7 @@ function openMail(id){const m=D.mail.find(x=>x.id===id);if(!m)return;const t=mai
    <div class="btns"><button class="btn danger" onclick="delMail('${e}')">Delete</button><button class="btn ghost" onclick="closeSheet()">Close</button></div>`)}
 async function setMailTeacher(id,tid){const m=D.mail.find(x=>x.id===id),t=tea(tid);t.mails=[...new Set([...(t.mails||[]),normMail(m.from)])];await put('teachers',t);render();openMail(id);toast('Saved')}
 function fillMail(id){const m=D.mail.find(x=>x.id===id);editDay(mailTeacher(m).id,iso(new Date(m.at)),id)}
-async function delMail(id){if(!confirm('Delete this email from the app? (It stays in your Gmail.)'))return;startUndo('mail');await del('mail',id);closeSheet();render();offerUndo('Email deleted')}
+async function delMail(id){if(!confirm('Delete this email from the app? (It stays in your Yahoo inbox.)'))return;S().mailGone=[...(S().mailGone||[]),id].slice(-300);await saveS();startUndo('mail');await del('mail',id);closeSheet();render();offerUndo('Email deleted')}
 /* one day of one teacher: see how it was worked out, and change it */
 function editDay(tid,date,mailId){const t=tea(tid),x=teacherDays(tid).find(d=>d.date===date),rt=rateOn(t,date||today());
   const v=x||{t:0,a:0,rt:num(rt?.t),ra:num(rt?.a)};
@@ -1047,79 +1047,33 @@ async function resetDay(tid,date){await del('tday',tid+'|'+date);for(const m of 
   render();editTeacher(tid);toast("Back to the app's calculation")}
 const dayRows=(tid,days)=>days.map(x=>`<button class="r" onclick="editDay('${tid}','${x.date}')"><div class="grow"><div class="t">${fmtDate(x.date)}</div><div class="m">${dayLine(x)}</div><div class="m">${SRC[x.src]}${x.newer?' · new email since':''}${x.noRate?' · <span style="color:var(--bad)">set her hourly pay</span>':''}</div></div><b>${money(x.sum)}</b><span class="chev">${I.chev}</span></button>`).join('');
 function moreDays(tid){$('#dayList').innerHTML=dayRows(tid,teacherDays(tid))}
-/* "Hours by email": the subject, and the two pieces to paste (database + Gmail) */
-function pageMailSetup(){const last=[...D.mail].sort((a,b)=>b.at-a.at);
-  return backHeader('Hours by email',last.length?'Last one: '+fmtDate(iso(new Date(last[0].at))):'Set up once, on a computer')+
-   sec('What teachers send',`<div class="m" style="margin:6px 0 10px">An email to your Gmail, from the address saved in her details, with this subject:</div>
+/* "Hours by email": the Android app reads the Yahoo inbox itself, each time it is open */
+const hasMail=!!window.AGNative&&typeof AGNative.mailCheck==='function';
+let mailState={};try{mailState=JSON.parse(localStorage.getItem('ag_mail')||'{}')}catch(e){}   // {ok: last time it worked, error}
+const MAIL_ERR={password:'Yahoo refused the sign-in. Check the address, or make a new app password.',secure:'The connection to Yahoo is blocked or changed on this phone – maybe by an internet filter.',internet:'Could not reach Yahoo. Check the internet – a filter may also block it.',other:'Something went wrong while reading Yahoo. Try again in a few minutes.'};
+let mailTried=0;
+function readMail(manual){if(!hasMail||!db||!NATIVE.mailUser())return;if(!manual&&Date.now()-mailTried<10*60e3)return;mailTried=Date.now();
+  const days=mailState.ok?Math.min(60,Math.ceil((Date.now()-mailState.ok)/864e5)+2):14;ui.mailBusy=true;ui.mailManual=!!manual;NATIVE.mailCheck(mailSubject(),days);if(manual)render()}   // after days without the phone, it goes back further
+window.agMail=async json=>{const r=JSON.parse(json),gone=new Set(S().mailGone||[]);let n=0;
+  if(r.error)mailState.error=r.error;else{for(const m of r.mails)if(!gone.has(m.id)&&!D.mail.some(x=>x.id===m.id)){await put('mail',m);n++}mailState={ok:Date.now()}}
+  localStorage.setItem('ag_mail',JSON.stringify(mailState));const man=ui.mailManual;ui.mailBusy=ui.mailManual=false;
+  if(n)toast(`${plural(n,'new hours email')}`);else if(man)toast(r.error?'Not connected':'✓ Connected · no new emails');if(man||n)refreshScreen()};
+function saveMailbox(){const u=$('#ymUser').value.trim(),p=$('#ymPass').value.replace(/\s/g,'');if(!/^\S+@\S+\.\S+$/.test(u)){$('#ymUser').focus();return}if(p.length<8){$('#ymPass').focus();toast('Paste the app password from Yahoo');return}
+  document.activeElement?.blur();if(!NATIVE.mailSave(u,p)){alert('This phone could not save the password.');return}mailState={};readMail(true)}
+function forgetMailbox(){if(!confirm('Stop reading this inbox? Hours already received stay.'))return;NATIVE.mailForget();mailState={};localStorage.removeItem('ag_mail');render()}
+function pageMailSetup(){const last=[...D.mail].sort((a,b)=>b.at-a.at),user=hasMail?NATIVE.mailUser():'';
+  return backHeader('Hours by email',user?esc(user):'')+
+   sec('Your Yahoo inbox',!hasMail?`<div class="m" style="margin:6px 0">${NATIVE?'To read your inbox, install the newest Active Gymnastics app file on this phone.':'Your phone reads the inbox. Set it up in the app on your phone – the hours then show here too.'}</div>`
+    :user?`<div class="m" style="margin:6px 0 12px">${ui.mailBusy?'Checking…':mailState.error?`<span style="color:var(--bad)">${MAIL_ERR[mailState.error]||MAIL_ERR.other}</span>`:mailState.ok?`<span class="okt">✓ Connected</span> · checked ${ago(mailState.ok)}`:'Not checked yet'}<br>The app checks each time you open it, and every 10 minutes while it's open.</div>
+      <button class="btn ghost" onclick="readMail(true)">Check now</button><button class="addrow" style="color:var(--mute)" onclick="forgetMailbox()">Disconnect</button>`
+    :`<div class="m" style="margin:6px 0;line-height:1.6">Yahoo gives apps their own password, so you never type your real one here:<br><b>1.</b> In the Yahoo website: your picture → <b>Account info</b> → <b>Security</b>.<br><b>2.</b> Tap <b>Generate app password</b>, type "Gym" and tap <b>Generate</b>.<br><b>3.</b> Copy the password and paste it here.</div>
+      <label class="f">Your Yahoo address</label><input id="ymUser" type="email" class="in" autocomplete="off"><label class="f">App password from Yahoo</label><input id="ymPass" type="password" class="in" autocomplete="off">
+      <button class="btn" style="margin-top:14px" onclick="saveMailbox()">Connect</button><div class="m" style="margin-top:12px">The password is kept only on this phone. The app never changes or deletes your emails.</div>`)+
+   sec('What teachers send',`<div class="m" style="margin:6px 0 10px">An email to your Yahoo address, from the address saved in her details, with this subject:</div>
      <input id="msSubj" class="in" dir="auto" value="${esc(mailSubject())}" onchange="setMailSubject(this.value)">
      <div class="m" style="margin:12px 0 4px;line-height:1.6">In the email she writes her hours for the day:<br>• <b>5</b> – five teaching hours today<br>• <b>3 teaching, 2 assistant</b><br>• <b>16:00-19:00</b><br>• <b>28/12: 4 hours</b> – for another day<br>A second email for the same day replaces the first.</div>`)+
-   sec('Set up',session?`<div class="m" style="margin:6px 0 10px;line-height:1.6"><b>1.</b> Supabase → SQL Editor → New query: paste this and press Run.</div><button class="btn ghost" onclick="copyText(MAIL_SQL)">Copy the database part</button>
-     <div class="m" style="margin:18px 0 10px;line-height:1.6"><b>2.</b> Check that it works:</div><button class="btn ghost" onclick="checkMail()">Check</button>
-     <div class="m" style="margin:18px 0 10px;line-height:1.6"><b>3.</b> Open <b>script.google.com</b> with your Gmail account → New project. Delete what's there, paste this, save, choose <b>setup</b> and press Run. Allow it when Google asks.</div><button class="btn ghost" onclick="copyMailScript()">Copy the Gmail part</button>
-     <div class="m" style="margin-top:12px">The Gmail part contains a private code – don't share it. If you change the subject, copy the Gmail part again.</div>`:'<div class="m" style="margin:6px 0">Sign in first (☰ → Cloud sync).</div>')+
    (last.length?sec('Emails received',last.slice(0,30).map(m=>`<button class="r" onclick="openMail('${esc(m.id)}')"><div class="grow"><div class="t" dir="auto">${esc(mailTeacher(m)?.name||m.from)}</div><div class="m">${fmtDate(iso(new Date(m.at)))} · ${mailHours(m).map(h=>fmtH(h.t+h.a)).join(', ')||'not clear'}</div></div><span class="chev">${I.chev}</span></button>`).join('')):'')}
-async function setMailSubject(v){v=v.trim().replace(/["\\]/g,'');if(v.length<3){toast('Use at least 3 letters');render();return}S().mailSubject=v;await saveS();render();toast('Saved · copy the Gmail part again')}
-async function copyText(t){try{await navigator.clipboard.writeText(t);toast('Copied')}catch(e){openSheet(`<h3>Copy this</h3><textarea class="in" rows="14" readonly onfocus="this.select()">${esc(t)}</textarea>`)}}
-async function mailToken(){const s=S();if(!/^[0-9a-f]{48}$/.test(s.mailToken||'')){s.mailToken=[...crypto.getRandomValues(new Uint8Array(24))].map(x=>x.toString(16).padStart(2,'0')).join('');await saveS();scheduleSync(100)}return s.mailToken}
-async function checkMail(){const tk=await mailToken();await syncNow();
-  try{await api('/rest/v1/rpc/add_hours_mail',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({token:tk,mails:[]})});toast('✓ The database part works')}
-  catch(e){alert(e.status===404?'The database part isn\'t there yet. Do step 1 first.':/wrong code/.test(e.message)?'Almost – wait a few seconds for Cloud sync, then press Check again.':'It doesn\'t work yet: '+plainError(e))}}
-const MAIL_SQL=`-- Active Gymnastics: lets the Gmail script add teachers' hours emails. Safe to run again.
--- It can only ADD emails, and only with the private code that the app made.
-create or replace function public.add_hours_mail(token text, mails jsonb)
-returns integer language plpgsql security definer set search_path = '' as $$
-declare uid uuid; n integer;
-begin
-  if token is null or length(token) < 40 then raise exception 'wrong code'; end if;
-  select r.user_id into uid from public.records r
-   where r.store = 'settings' and r.id = 'main' and not r.deleted and r.data ->> 'mailToken' = token limit 1;
-  if uid is null then raise exception 'wrong code'; end if;
-  insert into public.records (user_id, store, id, data, updated)
-  select uid, 'mail', left(m ->> 'id', 80),
-         jsonb_build_object('id', left(m ->> 'id', 80), 'from', left(m ->> 'from', 200), 'name', left(m ->> 'name', 200),
-                            'subject', left(m ->> 'subject', 200), 'text', left(m ->> 'text', 2000), 'at', (m ->> 'at')::bigint),
-         (extract(epoch from clock_timestamp()) * 1000)::bigint
-    from jsonb_array_elements(mails) with ordinality as e(m, i)
-   where i <= 100 and m ->> 'id' ~ '^[A-Za-z0-9_-]+$'
-  on conflict (user_id, store, id) do nothing;
-  get diagnostics n = row_count;
-  return n;
-end $$;
-revoke all on function public.add_hours_mail(text, jsonb) from public;
-grant execute on function public.add_hours_mail(text, jsonb) to anon, authenticated;`;
-const mailScript=tk=>`// Active Gymnastics: passes on emails whose subject starts with the words below. Nothing else is sent anywhere.
-var SUBJECT = ${JSON.stringify(mailSubject())};
-var URL = ${JSON.stringify(CLOUD.url)};
-var KEY = ${JSON.stringify(CLOUD.key)};
-var CODE = ${JSON.stringify(tk)};   // private - don't share
-
-// Run this once. After that it checks by itself every 10 minutes.
-function setup() {
-  ScriptApp.getProjectTriggers().forEach(function (t) { ScriptApp.deleteTrigger(t); });
-  ScriptApp.newTrigger('checkHours').timeBased().everyMinutes(10).create();
-  checkHours();
-}
-
-function checkHours() {
-  var me = Session.getEffectiveUser().getEmail().toLowerCase(), list = [], since = Date.now() - 14 * 864e5;
-  GmailApp.search('subject:"' + SUBJECT + '" newer_than:14d', 0, 100).forEach(function (thread) {
-    thread.getMessages().forEach(function (m) {
-      var subject = m.getSubject() || '', plain = subject.replace(/^(\\s*(re|fwd?)\\s*:)+\\s*/i, ''), from = m.getFrom();
-      var mail = (from.match(/<([^>]+)>/) || [null, from])[1].trim().toLowerCase();
-      if (plain.toLowerCase().indexOf(SUBJECT.toLowerCase()) !== 0 || m.getDate().getTime() < since || m.isDraft() || m.isInTrash()) return;
-      if (mail === me && plain !== subject) return;   // your own replies
-      list.push({ id: m.getId(), from: mail, name: from.replace(/<.*/, '').replace(/"/g, '').trim(), subject: subject, text: m.getPlainBody().slice(0, 2000), at: m.getDate().getTime() });
-    });
-  });
-  for (var i = 0; i < list.length; i += 50) {
-    var r = UrlFetchApp.fetch(URL + '/rest/v1/rpc/add_hours_mail', { method: 'post', contentType: 'application/json', headers: { apikey: KEY },
-      payload: JSON.stringify({ token: CODE, mails: list.slice(i, i + 50) }), muteHttpExceptions: true });
-    if (r.getResponseCode() >= 300) throw new Error('The app did not accept the emails: ' + r.getContentText());
-  }
-  Logger.log(list.length + ' hours emails found');
-}
-`;
-async function copyMailScript(){const tk=await mailToken();await copyText(mailScript(tk))}
+async function setMailSubject(v){v=v.trim();if(v.length<3){toast('Use at least 3 letters');render();return}S().mailSubject=v;await saveS();render();toast('Saved')}
 function editStudent(id,presetClass){
   const s=id?stu(id):{name:'',phone:'',email:'',parent:'',classIds:presetClass?[presetClass]:[],waiver:false,notes:''};
   const inp=(i,label,v,type='text')=>`<div><label class="f">${label}</label><input id="${i}" type="${type}" class="in" ${type==='text'?'dir="auto"':''} value="${esc(v)}"></div>`;
@@ -1920,8 +1874,8 @@ function signOut(){
   if(session&&!ui.newPass&&!accountReady())ui.linkLogin=true;   // e.g. the app was closed on the new-password screen
   if(ui.linkLogin){ui.linkLogin=false;afterLogin()}
   if('serviceWorker' in navigator&&location.protocol!=='file:')navigator.serviceWorker.register('sw.js').then(()=>{if(window.Notification?.permission==='granted')registerPeriodic()}).catch(()=>{});
-  setTimeout(dailyCheck,600);pushNotif();
-  document.addEventListener('visibilitychange',()=>{pushNotif();if(!document.hidden){navigator.serviceWorker?.getRegistration?.().then(r=>r&&r.update()).catch(()=>{});if(!sheetOpen&&!view.page)refreshScreen();setTimeout(dailyCheck,400);scheduleSync(300)}});
+  setTimeout(dailyCheck,600);pushNotif();setTimeout(readMail,1500);setInterval(()=>{if(!document.hidden)readMail()},60000);
+  document.addEventListener('visibilitychange',()=>{pushNotif();if(!document.hidden){readMail();navigator.serviceWorker?.getRegistration?.().then(r=>r&&r.update()).catch(()=>{});if(!sheetOpen&&!view.page)refreshScreen();setTimeout(dailyCheck,400);scheduleSync(300)}});
   if(session)syncNow();
   setInterval(()=>{if(session)syncNow()},60000);
   addEventListener('online',()=>scheduleSync(300));addEventListener('offline',updateSyncUI);
