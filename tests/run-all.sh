@@ -8,7 +8,7 @@ sed -e "s#https://[a-z0-9]*\.supabase\.co#https://demo.supabase.co#" -e "s#sb_pu
 python3 make-test-xlsx.py
 (cd app && exec python3 -m http.server 8766 >/dev/null 2>&1) & SERVER=$!; sleep 1
 FAILS=0
-for t in test-fixes.js test-fixes2.js test-batch3.js test-code.js test-swipe.js test-csp-import.js test-today-repeat.js test-stuck.js test-safeguards.js test-net.js; do
+for t in test-fixes.js test-fixes2.js test-batch3.js test-code.js test-swipe.js test-csp-import.js test-today-repeat.js test-stuck.js test-safeguards.js test-batch4.js test-net.js; do
   echo "=== $t"
   perl -e 'alarm 300; exec @ARGV' node "$t" > .last-test.log 2>&1 < /dev/null; code=$?; cat .last-test.log
   if [ $code -ne 0 ] || grep -qE "^FAIL|PAGE ERROR|^Error|errors/CSP: [^n]" .last-test.log; then FAILS=$((FAILS+1)); echo "  ^ problem (exit $code)"; fi

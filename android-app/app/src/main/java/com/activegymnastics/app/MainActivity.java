@@ -51,7 +51,7 @@ import java.util.ArrayList;
  */
 public class MainActivity extends Activity {
     static final String HOME = "https://rachel7442-max.github.io/Active-Gym-App/";
-    static final int REQ_FILE = 1, REQ_MIC_WEB = 2, REQ_MIC_DICT = 3;
+    static final int REQ_FILE = 1, REQ_MIC_WEB = 2, REQ_MIC_DICT = 3, REQ_NOTIF = 4;
 
     WebView web;
     String home = HOME, homeHost;
@@ -126,6 +126,23 @@ public class MainActivity extends Activity {
     protected void onDestroy() {
         if (recognizer != null) recognizer.destroy();
         super.onDestroy();
+    }
+
+    boolean askedInSettings;
+
+    /** Tells the page whether notifications may be shown. */
+    void notifAnswer() { js("window.agNotif&&window.agNotif(" + Reminders.allowed(this) + ")"); }
+
+    void openNotifSettings() {
+        askedInSettings = true;
+        startActivity(new Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, getPackageName()));
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (askedInSettings) { askedInSettings = false; notifAnswer(); }   // back from the phone's settings
     }
 
     boolean isAppUrl(Uri u) {
@@ -231,7 +248,11 @@ public class MainActivity extends Activity {
     @Override
     public void onRequestPermissionsResult(int req, String[] perms, int[] res) {
         boolean ok = res.length > 0 && res[0] == PackageManager.PERMISSION_GRANTED;
-        if (req == REQ_MIC_WEB && pendingPermission != null) {
+        if (req == REQ_NOTIF) {
+            // Android stops asking after two refusals; then only the phone's settings can allow it.
+            if (!ok && res.length > 0 && !shouldShowRequestPermissionRationale(Manifest.permission.POST_NOTIFICATIONS)) openNotifSettings();
+            else notifAnswer();
+        } else if (req == REQ_MIC_WEB && pendingPermission != null) {
             if (ok) pendingPermission.grant(new String[]{PermissionRequest.RESOURCE_AUDIO_CAPTURE});
             else pendingPermission.deny();
             pendingPermission = null;
@@ -297,6 +318,30 @@ public class MainActivity extends Activity {
     class Bridge {
         @JavascriptInterface
         public String version() { return BuildConfig.VERSION_NAME; }
+
+        /** Times and texts of the daily notifications, from the page. */
+        @JavascriptInterface
+        public void notifSet(String json) { Reminders.save(MainActivity.this, json); }
+
+        @JavascriptInterface
+        public boolean notifAllowed() { return Reminders.allowed(MainActivity.this); }
+
+        @JavascriptInterface
+        public void notifAsk() {
+            runOnUiThread(() -> {
+                Reminders.channel(MainActivity.this);
+                if (Reminders.allowed(MainActivity.this)) notifAnswer();
+                else if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
+                    requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, REQ_NOTIF);
+                else openNotifSettings();
+            });
+        }
+
+        /** Shows one right away, so it's easy to see that it works. */
+        @JavascriptInterface
+        public void notifTest() {
+            Reminders.show(MainActivity.this, java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY) < 12 ? "m" : "a");
+        }
 
         @JavascriptInterface
         public boolean dictAvailable() { return SpeechRecognizer.isRecognitionAvailable(MainActivity.this); }

@@ -15,6 +15,8 @@ It should end with `ALL TESTS PASSED`.
 | test-code.js | Forgot password with the 6-digit code and with the email link |
 | test-net.js | Time limits when the cloud doesn't answer; opening on a weak signal and with no internet |
 | test-swipe.js | Swipe down to close pop-ups; Speak to type a to-do |
+| test-batch4.js | "Didn't come", Excel files with a wrong name, cleaning unreadable entries, notification texts |
+| test-android-notif.js | Morning and afternoon notifications on a pretend phone (run by hand, like test-android.js) |
 | test-csp-import.js | Excel import and file links with the safety layer on |
 
 Needs Node.js, Python 3 and Google Chrome (set `CHROME=/path/to/chrome` if it isn't in the usual Mac place).

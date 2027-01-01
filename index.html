@@ -57,6 +57,9 @@ h1{font-size:30px;line-height:1.15;font-weight:700;letter-spacing:-.02em;margin:
 .circle svg{width:15px;height:15px;stroke:#fff;stroke-width:2.6;opacity:0}
 .circle.on{background:var(--acc);border-color:var(--acc)} .circle.on svg{opacity:1}
 .att .circle{width:30px;height:30px}
+.attsub{display:flex;align-items:center;flex-wrap:wrap;gap:4px 10px;margin-top:6px}
+.nocame{padding:8px 11px;border-radius:999px;background:var(--soft);color:var(--mute);font-size:13px;font-weight:600;white-space:nowrap;flex:none}
+.nocame.on{background:var(--bad);color:#fff}
 .done .txt{text-decoration:line-through;color:var(--faint)}
 .txt{white-space:pre-wrap;word-break:break-word}
 
@@ -283,7 +286,7 @@ function initLocs(){const s=S();if(!Array.isArray(s.locations))s.locations=DEFAU
 const METHODS=['Cash','Bit','PayBox','Transfer','Check'];
 const DAYS=['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'];
 const DOC_CATS=['Drills & steps','Liability waivers','Other'];
-const APP_VERSION=33;   // keep the same as the number in sw.js (active-gym-vNN)
+const APP_VERSION=34;   // keep the same as the number in sw.js (active-gym-vNN)
 const STORES=['students','teachers','classes','att','pay','tpay','todos','docs','settings','plans'];
 const D={}; let db;
 let view={tab:'today'};
@@ -401,10 +404,10 @@ function cleanDeep(v){if(typeof v==='string'){BAD_TEXT.lastIndex=0;return cleanT
   if(Array.isArray(v)){for(let i=0;i<v.length;i++)v[i]=cleanDeep(v[i]);return v}
   for(const k of Object.keys(v)){const c=cleanDeep(v[k]),nk=typeof k==='string'?(BAD_TEXT.lastIndex=0,cleanText(k)):k;if(nk!==k)delete v[k];v[nk]=c}return v}
 function putQuiet(store,obj){cleanDeep(obj);return new Promise((res,rej)=>{const t=db.transaction(store,'readwrite');t.objectStore(store).put(obj);t.oncomplete=()=>{const i=D[store].findIndex(x=>x.id===obj.id);if(i>=0)D[store][i]=obj;else D[store].push(obj);res()};t.onerror=()=>rej(t.error);t.onabort=()=>rej(t.error)})}   // like put, but no pop-up if it fails
-function put(store,obj,silent){cleanDeep(obj);if(!silent){obj._u=nowMs();queueOp(store,obj.id,'put',obj._u)}
+function put(store,obj,silent){queueNotif();cleanDeep(obj);if(!silent){obj._u=nowMs();queueOp(store,obj.id,'put',obj._u)}
   const i=D[store].findIndex(x=>x.id===obj.id);if(i>=0)D[store][i]=obj;else D[store].push(obj);
   return new Promise((res,rej)=>{const t=db.transaction(store,'readwrite');t.objectStore(store).put(obj);t.oncomplete=res;t.onerror=()=>{alert('Could not save: '+t.error);rej(t.error)}})}
-function del(store,id,silent){if(!silent)queueOp(store,id,'del',nowMs());D[store]=D[store].filter(x=>x.id!==id);
+function del(store,id,silent){queueNotif();if(!silent)queueOp(store,id,'del',nowMs());D[store]=D[store].filter(x=>x.id!==id);
   return new Promise(res=>{const t=db.transaction(store,'readwrite');t.objectStore(store).delete(id);t.oncomplete=res})}
 async function loadAll(){for(const s of STORES)D[s]=await getAll(s);for(const op of await getAll('sync')){const t=+op.t;if(!(Number.isFinite(t)&&t>0))op.t=Date.now();pendingOps.set(op.id,op)}}
 function S(){let s=D.settings.find(x=>x.id==='main');if(!s){s={id:'main',fee:'',lastBackup:null,lastMorning:'',lastEvening:''};D.settings.push(s)}return s}
@@ -774,7 +777,7 @@ async function doMove(sid,cid,fromCid){
 function openAtt(cid,date){const f=()=>go({tab:view.tab,page:'att',classId:cid,date});sheetOpen?closeSheet(f):f()}
 function pageAtt(cid,date){
   const c=cls(cid);if(!c)return backHeader('Not found');
-  const a=attOf(cid,date),pres=new Set(a?.present||[]);
+  const a=attOf(cid,date),pres=new Set(a?.present||[]),abs=new Set(absentOf(a));
   const roster=studentsOf(cid);const extra=[...pres].filter(id=>!roster.some(s=>s.id===id)).map(stu).filter(Boolean);
   const list=[...roster,...extra],t=tea(a?.teacherId??c.teacherId),m=monthOf(date),payLoc=PAY_LOCS.includes(c.location);
   let h=backHeader(esc(c.name),`${dot(c.location)} ${esc(c.location)} · ${c.start}`);
@@ -788,10 +791,11 @@ function pageAtt(cid,date){
       ${a.subOther?`<input id="subName" class="in" style="margin-top:10px" dir="auto" placeholder="Type her name" value="${esc(a.subName||'')}" onchange="setSubName('${cid}','${date}',this.value)">`:''}
       <div class="m" style="margin-top:8px">${a.subId?`This class counts toward ${esc(tea(a.subId)?.name||'')}'s pay, not ${esc(t.name)}'s.`:a.subOther?`Not counted toward any teacher's pay.`:`Tap a name, or “Someone else” to type one.`}</div></div>`}
   h+='</div>';
-  h+=sec(`Who came · ${pres.size}/${list.length}`,(list.length?'':`<div class="empty">No girls in this class yet</div>`)+
+  const nAbs=list.filter(s=>abs.has(s.id)).length;
+  h+=sec(`Who came · ${pres.size}/${list.length}${nAbs?` · ${nAbs} didn't come`:''}`,(list.length?'':`<div class="empty">No girls in this class yet</div>`)+
     list.map(s=>{const on=pres.has(s.id),p=payOf(s.id,m);
     const pay=payLoc?`<span class="${p?.paid&&!p.partial?'okt':'badt'}" style="padding:8px 0 8px 8px;text-align:right" onclick="event.stopPropagation();editPay('${s.id}','${m}')">${p?.partial?money(p.amount)+'<br><span style="font-size:12px;font-weight:500">part</span>':p?.paid?money(p.amount):'Unpaid'}</span>`:'';
-    return `<button class="r att" onclick="togglePresent('${cid}','${date}','${s.id}')"><span class="circle ${on?'on':''}">${I.tick}</span><div class="grow"><div class="t" dir="auto">${esc(s.name)}</div>${missingWaiver(s)?'<div class="m" style="color:var(--bad)">No waiver</div>':''}</div>${pay}</button>`}).join(''));
+    return `<button class="r att" onclick="togglePresent('${cid}','${date}','${s.id}')"><span class="circle ${on?'on':''}">${I.tick}</span><div class="grow"><div class="t" dir="auto">${esc(s.name)}</div><div class="attsub"><span class="nocame ${abs.has(s.id)?'on':''}" role="button" aria-pressed="${abs.has(s.id)}" onclick="event.stopPropagation();toggleAbsent('${cid}','${date}','${s.id}')">Didn't come</span>${missingWaiver(s)?'<span class="m" style="color:var(--bad)">No waiver</span>':''}</div></div>${pay}</button>`}).join(''));
   if(payLoc&&list.length)h+=`<div class="m" style="margin-top:6px">Tap “Unpaid” to record a payment for ${fmtMonth(m).split(' ')[0]}.</div>`;
   h+=`<div class="btns"><button class="btn" onclick="finishAtt('${cid}','${date}')">Done</button></div>`;
   return h;
@@ -800,6 +804,9 @@ function ensureAtt(cid,date){let a=attOf(cid,date);if(!a){const c=cls(cid),t=tea
 /* each girl's tick carries the time it was set, so two phones taking the same attendance are merged girl by girl */
 function setMark(a,sid,on){a.marks=a.marks||Object.fromEntries((a.present||[]).map(x=>[x,[1,0]]));a.marks[sid]=[on?1:0,nowMs()];
   a.present=Object.keys(a.marks).filter(k=>a.marks[k][0])}
+/* "Didn't come" = not present, with a third value of 1: [0,time,1]. Older versions of the app simply read it as not present. */
+const absentOf=a=>Object.keys(a?.marks||{}).filter(k=>!a.marks[k][0]&&a.marks[k][2]);
+async function toggleAbsent(cid,date,sid){const a=ensureAtt(cid,date),was=absentOf(a).includes(sid);setMark(a,sid,false);if(!was)a.marks[sid][2]=1;await put('att',a);render()}
 function mergeAtt(a,b){const m={},src=x=>x.marks||Object.fromEntries((x.present||[]).map(k=>[k,[1,0]]));
   for(const x of [src(a),src(b)])for(const k in x)if(!m[k]||x[k][1]>m[k][1]||(x[k][1]===m[k][1]&&x[k][0]))m[k]=x[k];
   return {marks:m,present:Object.keys(m).filter(k=>m[k][0])}}
@@ -901,10 +908,16 @@ function pagePeople(){
   if(list.length)h+=`<button class="btn ghost" style="margin:24px 0 90px" onclick="exportList()">${I.down}Download Excel of ${list.length===activeStudents().length?'all girls':plural(list.length,'girl')+' shown'}</button>`;
   return h+`<button class="fab" onclick="editStudent()">${I.plus}</button>`;
 }
+/* entries made of unreadable signs: an Excel file that an older version of the app read as plain text */
+const unreadable=s=>['name','phone','email'].some(k=>/[\uFFFD\u0000-\u0008\u000E-\u001F]/.test(s[k]||''));
+async function delUnreadable(){const bad=inactiveStudents().filter(unreadable);if(!bad.length||!confirm(`Delete ${bad.length} unreadable ${bad.length===1?'entry':'entries'}?\n\nOnly entries with broken signs (\uFFFD) that aren't in any class are deleted.`))return;
+  startUndo('students');for(const x of bad)await del('students',x.id);render();offerUndo(`${bad.length} deleted`)}
 function inactiveList(){
   const list=inactiveStudents();
   let h=`<div class="m" style="margin:16px 2px 0">Girls who aren't in any class. Tap a girl and choose a class to make her active again.</div>`;
   if(!list.length)return h+`<div class="empty" style="padding-top:26px">No inactive girls.</div>`;
+  const nb=list.filter(unreadable).length;
+  if(nb)h+=`<div class="confirm"><div class="t">${nb} unreadable ${nb===1?'entry':'entries'}</div><div class="m">An Excel file was read the wrong way. These aren't real girls – delete them, then upload the file again.</div><button class="btn danger" style="margin-top:14px" onclick="delUnreadable()">Delete ${nb===1?'it':`all ${nb}`}</button></div>`;
   h+=sec(plural(list.length,'girl'),list.map(s=>`<div class="r">${av(s)}<div class="grow" onclick="editStudent('${s.id}')"><div class="t" dir="auto">${esc(s.name)}</div><div class="m">${esc(s.phone||s.momPhone||s.dadPhone||s.email||'')}</div></div>
       <button class="link" onclick="moveStudent('${s.id}')">Add to class</button></div>`).join(''));
   return h+`<button class="btn ghost" style="margin:24px 0 90px" onclick="dlCSV('girls-not-active-${today()}.csv',studentRows(inactiveStudents()));toast('List downloaded')">${I.down}Download Excel of inactive girls</button>`}
@@ -1035,6 +1048,17 @@ function parseCSV(text){
     else if(c==='"')q=true;else if(c===d){row.push(f);f=''}
     else if(c==='\n'||c==='\r'){if(c==='\r'&&text[i+1]==='\n')i++;row.push(f);rows.push(row);row=[];f=''}else f+=c}
   if(f||row.length){row.push(f);rows.push(row)}return rows}
+/* what a file really is, from its contents – phones often drop or change the ending of the name (.xlsx) */
+async function readTable(file){
+  const buf=await file.arrayBuffer(),b=new Uint8Array(buf),is=(...x)=>x.every((v,i)=>b[i]===v);
+  if(is(0x50,0x4B,3,4))return readXlsx(buf);
+  if(is(0xD0,0xCF,0x11,0xE0))throw new Error('This is an old Excel file (.xls) or has a password');
+  let text;
+  if(is(0xFF,0xFE))text=new TextDecoder('utf-16le').decode(buf);
+  else if(is(0xFE,0xFF))text=new TextDecoder('utf-16be').decode(buf);
+  else{try{text=new TextDecoder('utf-8',{fatal:true}).decode(buf)}catch(e){text=new TextDecoder('windows-1255').decode(buf)}}   // Hebrew CSV saved by older Excel
+  if(is(0x25,0x50,0x44,0x46)||/[\u0000-\u0008\u000E-\u001F]/.test(text))throw new Error('This is not an Excel or CSV list');
+  return parseCSV(text)}
 async function readXlsx(buf){
   const dv=new DataView(buf);let e=buf.byteLength-22;while(e>=0&&dv.getUint32(e,true)!==0x06054b50)e--;if(e<0)throw new Error('Not an Excel file');
   const files={};let p=dv.getUint32(e+16,true);const n=dv.getUint16(e+10,true),td=new TextDecoder();
@@ -1045,6 +1069,7 @@ async function readXlsx(buf){
   const xml=t=>new DOMParser().parseFromString(t,'application/xml');
   const ss=[];const sst=await read('xl/sharedStrings.xml');if(sst)xml(sst).querySelectorAll('si').forEach(si=>ss.push([...si.querySelectorAll('t')].map(t=>t.textContent).join('')));
   const sheet=Object.keys(files).filter(k=>/^xl\/worksheets\/sheet\d+\.xml$/.test(k)).sort((a,b)=>parseInt(a.match(/\d+/))-parseInt(b.match(/\d+/)))[0];
+  if(!sheet)throw new Error('Not an Excel file');
   const col=r=>{let n=0;for(const ch of r.replace(/\d+/g,''))n=n*26+ch.charCodeAt(0)-64;return n-1};
   const rows=[];xml(await read(sheet)).querySelectorAll('row').forEach(r=>{const row=[];r.querySelectorAll('c').forEach(c=>{const t=c.getAttribute('t');
     row[col(c.getAttribute('r')||'A')]=t==='s'?(ss[+c.querySelector('v')?.textContent]??''):t==='inlineStr'?[...c.querySelectorAll('t')].map(x=>x.textContent).join(''):(c.querySelector('v')?.textContent??'')});
@@ -1075,7 +1100,7 @@ let pendingImport=null;
 async function importFile(file){
   if(!file)return;
   try{
-    const rows=(/\.xlsx$/i.test(file.name)?await readXlsx(await file.arrayBuffer()):parseCSV(await file.text())).map(r=>r.map(v=>String(v??'').trim())).filter(r=>r.some(v=>v));
+    const rows=(await readTable(file)).map(r=>r.map(v=>String(v??'').trim())).filter(r=>r.some(v=>v));
     if(!rows.length)throw new Error('The file is empty');
     const head=rows[0].map(h=>h.toLowerCase().replace(/[:*]/g,'').trim());const idx={};
     for(const k in COLS){const i=head.findIndex((h,j)=>COLS[k].test(h)&&!Object.values(idx).includes(j));if(i>=0)idx[k]=i}
@@ -1163,7 +1188,7 @@ function pageMore(){
    [I.users,'Teacher pay','Classes taught and what I owe',`go({tab:'today',page:'teacherpay'})`],
    [I.list,'Attendance sheet','Who came on any day',`go({tab:'today',page:'bydate',date:'${today()}'})`],
    [I.file,'Documents','Drills, steps, waivers',`go({tab:'today',page:'docs'})`],
-   [I.bell,'Daily reminders','Morning and evening',`go({tab:'today',page:'notify'})`],
+   [I.bell,'Daily reminders',hasNotif?'Morning and afternoon notifications':'Morning and evening',`go({tab:'today',page:'notify'})`],
    [I.cloud,'Cloud sync',syncLabel(),`go({tab:'today',page:'cloud'})`],
    [I.down,'Backup & Excel','Save, download, restore',`go({tab:'today',page:'backup'})`]];
   return backHeader('More')+sec('',items.map(([i,t,s,a])=>`<button class="r" onclick="${a}"><span style="color:var(--acc)">${i}</span><div class="grow"><div class="t">${t}</div><div class="m">${s}</div></div><span class="chev">${I.chev}</span></button>`).join(''))+
@@ -1293,12 +1318,37 @@ function exportTeachers(){const rows=[['Teacher','Date','Type','Class','Amount',
   dlCSV(`teacher-pay-${today()}.csv`,rows)}
 
 /* ============ Reminders: notifications + daily pop-up ============ */
+/* The Android app shows these itself, so no browser is needed. It gets the texts for the next 14 days,
+   and new ones every time something changes. The times are kept on this phone only. */
+const hasNotif=!!NATIVE&&typeof NATIVE.notifSet==='function';
+function notifCfg(){let c={};try{c=JSON.parse(localStorage.getItem('ag_notif')||'{}')}catch(e){}return {on:false,m:'08:00',a:'15:00',...c}}
+function notifText(d,hm,morning){
+  const few=l=>l.slice(0,3).join(', ')+(l.length>3?` and ${l.length-3} more`:''),line=c=>`${c.start} ${c.name} (${c.location})`;
+  const cl=classesOn(d).filter(c=>morning||c.end>hm),due=D.todos.filter(x=>!x.done&&x.due&&x.due<=d),miss=[],out=[];
+  for(let k=7;k>=0;k--){const x=addDays(d,-k);for(const c of classesOn(x))if((x<d||c.end<=hm)&&!attOf(c.id,x))miss.push(c.name+(x===d?'':` (${fmtDate(x)})`))}
+  if(cl.length)out.push(...cl.map(line));else if(morning)out.push('No classes today');
+  if(miss.length)out.push('Take attendance: '+few(miss.reverse()));
+  if(due.length)out.push('To-do: '+few(due.map(x=>x.text?x.text.split('\n')[0].slice(0,60):'Voice note')));
+  return morning?{title:'☀️ Good morning!',body:out.join('\n')}:out.length?{title:'👋 Good afternoon!',body:out.join('\n')}:{title:'🎉 All done for today!',body:'No reminders'}}
+let notifTimer=null;
+function pushNotif(){clearTimeout(notifTimer);if(!hasNotif||!db)return;const c=notifCfg(),plan={};
+  if(c.on)for(let i=0;i<14;i++){const d=addDays(today(),i);plan[d]={m:notifText(d,c.m,true),a:notifText(d,c.a,false)}}
+  try{NATIVE.notifSet(JSON.stringify({...c,plan}))}catch(e){}}
+function queueNotif(){if(!hasNotif)return;clearTimeout(notifTimer);notifTimer=setTimeout(pushNotif,800)}
+function setNotif(o){localStorage.setItem('ag_notif',JSON.stringify({...notifCfg(),...o}));pushNotif();render()}
+window.agNotif=ok=>{if(ok){setNotif({on:true});toast('Notifications on')}else{render();toast('Allow notifications in the phone settings')}};   // the phone's answer
+function notifSection(){const c=notifCfg(),allowed=NATIVE.notifAllowed(),on=c.on&&allowed;
+  const time=(k,label)=>`<label class="r"><div class="grow t">${label}</div><input type="time" class="in" style="width:130px" value="${c[k]}" onchange="if(this.value)setNotif({${k}:this.value})"></label>`;
+  return sec('Notifications',`<div class="m" style="margin:6px 0 6px">Morning: today's classes and to-dos. Afternoon: classes still to come, attendance to take and open to-dos.</div>
+   <button class="switchrow" onclick="${on?'setNotif({on:false})':'NATIVE.notifAsk()'}"><span>Morning and afternoon notifications</span><span class="sw ${on?'on':''}"></span></button>
+   ${on?time('m','Morning')+time('a','Afternoon')+`<button class="btn ghost" style="margin-top:14px" onclick="pushNotif();NATIVE.notifTest()">Send me one now</button>`:''}
+   ${c.on&&!allowed?'<div class="m" style="margin-top:10px;color:var(--bad)">Notifications are blocked in the phone settings. Tap the switch to allow them.</div>':''}`)}
 function pageNotify(){
   const perm=('Notification' in window)?Notification.permission:'unsupported';
   return backHeader('Daily reminders')+
-   sec('Notifications',`<div class="m" style="margin:6px 0 14px">Morning: today's classes and to-dos. Evening: attendance you didn't take – or “Yay, all done!”.</div>
+   (hasNotif?notifSection():NATIVE?sec('Notifications','<div class="m" style="margin:6px 0 14px">To get notifications, install the newest Active Gymnastics app file on this phone.</div>'):sec('Notifications',`<div class="m" style="margin:6px 0 14px">Morning: today's classes and to-dos. Evening: attendance you didn't take – or “Yay, all done!”.</div>
    ${perm==='granted'?`<div class="okt">✓ Notifications are on</div>`:perm==='unsupported'?`<div class="mt">Not supported in this browser – use Chrome</div>`:`<button class="btn" onclick="enableNotif()">Turn on notifications</button>`}
-   <div class="m" style="margin-top:12px">Android picks the exact time, so they can come a little early or late. You also see your summary each time you open the app in the morning or evening.</div>`)+
+   <div class="m" style="margin-top:12px">Android picks the exact time, so they can come a little early or late. You also see your summary each time you open the app in the morning or evening.</div>`))+
    sec('Preview',`<button class="r" onclick="showDaily('morning',true)"><div class="grow t">Morning summary</div><span class="chev">${I.chev}</span></button><button class="r" onclick="showDaily('evening',true)"><div class="grow t">Evening summary</div><span class="chev">${I.chev}</span></button>`)}
 async function enableNotif(){const p=await Notification.requestPermission();if(p==='granted'){await registerPeriodic();toast('Notifications on')}render()}
 async function registerPeriodic(){try{const r=await navigator.serviceWorker.ready;if('periodicSync' in r){const st=await navigator.permissions.query({name:'periodic-background-sync'});if(st.state==='granted')await r.periodicSync.register('daily-summary',{minInterval:6*3600e3})}}catch(e){}}
@@ -1675,8 +1725,8 @@ function signOut(){
   if(session&&!ui.newPass&&!accountReady())ui.linkLogin=true;   // e.g. the app was closed on the new-password screen
   if(ui.linkLogin){ui.linkLogin=false;afterLogin()}
   if('serviceWorker' in navigator&&location.protocol!=='file:')navigator.serviceWorker.register('sw.js').then(()=>{if(window.Notification?.permission==='granted')registerPeriodic()}).catch(()=>{});
-  setTimeout(dailyCheck,600);
-  document.addEventListener('visibilitychange',()=>{if(!document.hidden){navigator.serviceWorker?.getRegistration?.().then(r=>r&&r.update()).catch(()=>{});if(!sheetOpen&&!view.page)refreshScreen();setTimeout(dailyCheck,400);scheduleSync(300)}});
+  setTimeout(dailyCheck,600);pushNotif();
+  document.addEventListener('visibilitychange',()=>{pushNotif();if(!document.hidden){navigator.serviceWorker?.getRegistration?.().then(r=>r&&r.update()).catch(()=>{});if(!sheetOpen&&!view.page)refreshScreen();setTimeout(dailyCheck,400);scheduleSync(300)}});
   if(session)syncNow();
   setInterval(()=>{if(session)syncNow()},60000);
   addEventListener('online',()=>scheduleSync(300));addEventListener('offline',updateSyncUI);
