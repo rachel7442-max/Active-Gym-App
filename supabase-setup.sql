@@ -149,7 +149,7 @@ from public.records a
 cross join lateral jsonb_array_elements_text(coalesce(a.data -> 'present', '[]'::jsonb)) as p(student_id)
 left join public.records c on c.user_id = a.user_id and c.store = 'classes'  and c.id = a.data ->> 'classId'
 left join public.records s on s.user_id = a.user_id and s.store = 'students' and s.id = p.student_id
-where a.store = 'att' and not a.deleted;
+where a.store = 'att' and not a.deleted and not coalesce((a.data ->> 'off')::boolean, false);   -- off = the class didn't happen
 
 create or replace view public.payments with (security_invoker = true) as
 select p.data ->> 'month'  as month,
@@ -199,3 +199,28 @@ set search_path = ''
 as $$ select now() $$;
 revoke all on function public.keep_alive() from public;
 grant execute on function public.keep_alive() to anon, authenticated;
+
+-- 6) Hours by email
+-- Active Gymnastics: lets the Gmail script add teachers' hours emails. Safe to run again.
+-- It can only ADD emails, and only with the private code that the app made.
+create or replace function public.add_hours_mail(token text, mails jsonb)
+returns integer language plpgsql security definer set search_path = '' as $$
+declare uid uuid; n integer;
+begin
+  if token is null or length(token) < 40 then raise exception 'wrong code'; end if;
+  select r.user_id into uid from public.records r
+   where r.store = 'settings' and r.id = 'main' and not r.deleted and r.data ->> 'mailToken' = token limit 1;
+  if uid is null then raise exception 'wrong code'; end if;
+  insert into public.records (user_id, store, id, data, updated)
+  select uid, 'mail', left(m ->> 'id', 80),
+         jsonb_build_object('id', left(m ->> 'id', 80), 'from', left(m ->> 'from', 200), 'name', left(m ->> 'name', 200),
+                            'subject', left(m ->> 'subject', 200), 'text', left(m ->> 'text', 2000), 'at', (m ->> 'at')::bigint),
+         (extract(epoch from clock_timestamp()) * 1000)::bigint
+    from jsonb_array_elements(mails) with ordinality as e(m, i)
+   where i <= 100 and m ->> 'id' ~ '^[A-Za-z0-9_-]+$'
+  on conflict (user_id, store, id) do nothing;
+  get diagnostics n = row_count;
+  return n;
+end $$;
+revoke all on function public.add_hours_mail(text, jsonb) from public;
+grant execute on function public.add_hours_mail(text, jsonb) to anon, authenticated;

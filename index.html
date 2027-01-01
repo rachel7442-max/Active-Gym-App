@@ -286,8 +286,8 @@ function initLocs(){const s=S();if(!Array.isArray(s.locations))s.locations=DEFAU
 const METHODS=['Cash','Bit','PayBox','Transfer','Check'];
 const DAYS=['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'];
 const DOC_CATS=['Drills & steps','Liability waivers','Other'];
-const APP_VERSION=34;   // keep the same as the number in sw.js (active-gym-vNN)
-const STORES=['students','teachers','classes','att','pay','tpay','todos','docs','settings','plans'];
+const APP_VERSION=35;   // keep the same as the number in sw.js (active-gym-vNN)
+const STORES=['students','teachers','classes','att','pay','tpay','todos','docs','settings','plans','tday','mail'];   // tday: a teacher's day changed by hand · mail: hours that teachers emailed
 const D={}; let db;
 let view={tab:'today'};
 const ui={classLoc:'All',peopleLoc:'All',peopleQ:'',peopleSub:'students',waiverOnly:false,todoDue:'',docCat:'All',showDone:false};
@@ -389,9 +389,9 @@ const av=s=>`<span class="av" style="--lc:${LOC_COLOR[locOfStudent(s)]||'#8D8697
 const dot=L=>`<span class="dot" style="background:${LOC_COLOR[L]||'var(--faint)'}"></span>`;
 
 /* ============ Database (IndexedDB, stays on the phone) ============ */
-function openDB(){return new Promise((res,rej)=>{const r=indexedDB.open('active-gymnastics',3);
+function openDB(){return new Promise((res,rej)=>{const r=indexedDB.open('active-gymnastics',4);r.onblocked=()=>toast('Please close the other windows of this app');
   r.onupgradeneeded=()=>[...STORES,'sync'].forEach(s=>{if(!r.result.objectStoreNames.contains(s))r.result.createObjectStore(s,{keyPath:'id'})});
-  r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error)})}
+  r.onsuccess=()=>{r.result.onversionchange=()=>r.result.close();res(r.result)};r.onerror=()=>rej(r.error)})}
 function getAll(store){return new Promise((res,rej)=>{const q=db.transaction(store).objectStore(store).getAll();q.onsuccess=()=>res(q.result);q.onerror=()=>rej(q.error)})}
 // silent=true: change came from the cloud (or is internal), so don't upload it again
 let clockOff=+localStorage.getItem('ag_clockOff')||0;const nowMs=()=>Math.round(Date.now()+clockOff);   // phone time corrected to the server's (a wrong phone clock can't win or lose edits)
@@ -441,9 +441,75 @@ function lastClassDate(c){const t=today();for(let i=0;i<7;i++){const d=addDays(t
 // a class counts for the regular teacher if she came, or for the teacher who subbed for her
 const isSub=(a,tid)=>!a.teacherCame&&a.subId===tid&&a.teacherId!==tid;
 const sesRate=(a,tid)=>isSub(a,tid)?(a.subRate??tea(tid)?.rate):(a.rate??tea(tid)?.rate);
-function teacherStats(tid){const ses=D.att.filter(a=>(a.teacherId===tid&&a.teacherCame)||isSub(a,tid)).sort((a,b)=>b.date.localeCompare(a.date));
-  const earned=ses.reduce((s,a)=>s+(+sesRate(a,tid)||0),0);const paid=D.tpay.filter(p=>p.teacherId===tid).reduce((s,p)=>s+(+p.amount||0),0);
-  return{ses,earned,paid,owed:earned-paid}}
+/* ---- hourly pay ----
+   t.rates = [{from, t, a}]: pay per teaching hour and per assistant hour, each counting from a date, so a raise never changes the past.
+   Classes before the first date keep the old pay per class. One day of one teacher is worked out from the first of these that exists:
+   what was changed by hand (tday) → the hours she emailed (mail) → the classes that happened. */
+const ratesOf=t=>[...(t?.rates||[])].sort((a,b)=>a.from.localeCompare(b.from));
+const rateOn=(t,d)=>{const l=ratesOf(t);return l.filter(x=>x.from<=d).pop()||l[0]||null};
+const hoursBetween=(a,b)=>{const m=x=>{const[h,i]=String(x||'').split(':').map(Number);return h*60+(i||0)};const n=(m(b)-m(a))/60;return n>0?Math.round(n*100)/100:0};
+const attHours=a=>a.hrs??(c=>c?hoursBetween(c.start,c.end):0)(cls(a.classId));
+const num=v=>+String(v??'').replace(',','.')||0;
+const fmtH=n=>`${Math.round(n*100)/100} h`;
+const hoursText=h=>[h.t?fmtH(h.t)+' teaching':'',h.a?fmtH(h.a)+' assistant':''].filter(Boolean).join(', ');
+/* reads an email such as "5", "3 teaching, 2 assistant", "16:00-19:00", "28/12: 4 hours", "3 שעות הוראה".
+   Returns [{date,t,a}], or [] when it isn't clear – then the app asks instead of guessing */
+const R_A='assist\\w*|helper|helping|עוזר\\S*|סייע\\S*|סיוע|אסיסטנט\\S*',R_T='teach\\w*|taught|instruct\\w*|הוראה|מורה|מלמד\\S*|לימד\\S*|הדרכה|מדריכ\\S*';
+const MON='jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec',WDAYS=[/\bsun(day)?\b|יום ראשון/i,/\bmon(day)?\b|יום שני/i,/\btue(s|sday)?\b|יום שלישי/i,/\bwed(nesday)?\b|יום רביעי/i,/\bthu(r|rs|rsday)?\b|יום חמישי/i,/\bfri(day)?\b|יום שישי/i,/\bsaturday\b|שבת/i];
+function parseHours(text,sent){
+  const H='hours?|hrs?|h|שעות|שעה',ROLE=`(${R_A}|${R_T})`,N='(\\d{1,2}(?:[.,]\\d{1,2})?)(?!\\d)',isA=x=>new RegExp('^(?:'+R_A+')','i').test(x);
+  const out=new Map(),sentDay=iso(new Date(sent));let day=sentDay,bad=false,carry='';
+  for(let l of String(text||'').split(/\r?\n/)){l=l.replace(/[\u200e\u200f\u202a-\u202e\u2066-\u2069*]/g,'').replace(/\u00a0/g,' ').trim();
+    if(/^(>|--|__|On .*\d{4}|From:|Sent from|בתאריך|נשלח מ|מאת:)/i.test(l)||/(wrote|כתב|כתבה|כתב\/ה):$/i.test(l))break;   // the quoted email or a signature starts here
+    if(!l)continue;let m,dd,mm,yy;
+    if(m=l.match(/(?<!\d)(\d{1,2})\/(\d{1,2})(?:\/(\d{4}|\d{2}))?(?![\d\/])/)||l.match(/(?<!\d)(\d{1,2})[.-](\d{1,2})[.-](\d{4}|\d{2})(?!\d)/))[,dd,mm,yy]=m;
+    else if(m=l.match(new RegExp(`(?<!\\d)(\\d{1,2})(?:st|nd|rd|th)?\\s+(${MON})[a-z]*(?:,?\\s+(\\d{4}))?(?!\\w)`,'i'))){dd=m[1];mm=MON.split('|').indexOf(m[2].toLowerCase())+1;yy=m[3]}
+    else if(m=l.match(new RegExp(`\\b(${MON})[a-z]*\\s+(\\d{1,2})(?:st|nd|rd|th)?(?:,?\\s+(\\d{4}))?(?!\\d|[:.]\\d)`,'i'))){dd=m[2];mm=MON.split('|').indexOf(m[1].toLowerCase())+1;yy=m[3]}
+    if(m){const at=y=>`${y}-${pad(+mm)}-${pad(+dd)}`;let d=at(yy?+yy+(String(yy).length===2?2000:0):+sentDay.slice(0,4));
+      if(!yy&&d>addDays(sentDay,31))d=at(+sentDay.slice(0,4)-1);
+      if(+mm<1||+mm>12||iso(parse(d))!==d||d>addDays(sentDay,1)||(!yy&&d<addDays(sentDay,-120))){bad=true;continue}
+      day=d;l=l.replace(m[0],' ').trim()}
+    else if(/yesterday|אתמול/i.test(l))day=addDays(sentDay,-1);else if(/\btoday\b|היום/i.test(l))day=sentDay;
+    else{const w=WDAYS.findIndex(x=>x.test(l));if(w>=0)day=addDays(sentDay,-((parse(sentDay).getDay()-w+7)%7))}   // "Monday" = the last Monday
+    l=l.replace(/(\d{1,2}:\d{2})\s*(?:-|–|—|to|until|עד)\s*(\d{1,2}:\d{2})/gi,(_,a,b)=>` ${hoursBetween(a,b)||99} hours `)
+       .replace(/(\d{1,2})\s*(?:hours?|hrs?|h|שעות)\s*(?:and|ו-?)?\s*(\d{1,2})\s*(?:min\w*|m\b|דקות)/gi,(_,h,i)=>`${Math.round((+h+i/60)*100)/100} hours`)
+       .replace(/(\d{1,2}):(\d{2})(?!\d)/g,(_,h,i)=>String(Math.round((+h+i/60)*100)/100)).replace(/(\d)\s*½/g,'$1.5')
+       .replace(/(\d+)\s*(?:and a half|וחצי)/gi,'$1.5').replace(/(\d+)\s*(שעות|hours)\s*(?:and a half|וחצי)/gi,'$1.5 $2').replace(/שעתיים/g,'2 שעות');
+    let t=0,a=0,hit=false;const add=(n,role)=>{n=num(n);if(!n)return;hit=true;if(role&&isA(role))a+=n;else t+=n};
+    const iR=l.search(new RegExp(ROLE,'i')),iN=l.search(/\d/);
+    if(iR>=0&&iR<iN)for(const x of l.matchAll(new RegExp(`${ROLE}[^\\d]*?${N}`,'gi')))add(x[2],x[1]);                          // "teaching 3, assistant 2"
+    else if(iR>=0)for(const x of l.matchAll(new RegExp(`(?<![\\d.,])${N}[^\\d,;+&]*?${ROLE}`,'gi')))add(x[1],x[2]);             // "3 teaching, 2 assistant"
+    else for(const x of l.matchAll(new RegExp(`(?<![\\d.,])${N}\\s*(?:${H})(?![a-zא-ת])|(?:hours|hrs|שעות)\\s*[:=-]?\\s*${N}`,'gi')))add(x[1]||x[2],carry);   // "5 hours", "hours: 5"
+    if(!hit&&iR<0&&(m=l.match(new RegExp(`^[:\\-–\\s]*${N}[.\\s]*$`))))add(m[1],carry);                                        // just "5"
+    if(hit){const o=out.get(day)||{date:day,t:0,a:0};o.t+=t;o.a+=a;out.set(day,o);carry=''}
+    else if(iR>=0&&iN<0)carry=l.match(new RegExp(ROLE,'i'))[1]}                                                               // "Assistant:" and the number on the next line
+  const list=[...out.values()];return bad||list.some(o=>o.t+o.a>24)?[]:list}
+const mailSubject=()=>S().mailSubject||'Gym hours';
+const mailHours=m=>{const l=parseHours(m.text,m.at);if(l.length)return l;
+  let x=String(m.subject||'').replace(/^(\s*(re|fwd?)\s*:)+\s*/i,'');if(x.toLowerCase().startsWith(mailSubject().toLowerCase()))x=x.slice(mailSubject().length);return parseHours(x,m.at)};
+const normMail=x=>String(x||'').trim().toLowerCase();
+const mailTeacher=m=>(m.tid&&tea(m.tid))||D.teachers.find(t=>[...String(t.email||'').split(/[,;\s]+/),...(t.mails||[])].some(e=>e&&normMail(e)===normMail(m.from)))||null;
+const mailProblem=m=>m.ok?'':!mailTeacher(m)?'who':!mailHours(m).length?'read':'';
+function teacherDays(tid){
+  const t=tea(tid),days=new Map(),get=d=>{let x=days.get(d);if(!x)days.set(d,x={date:d,ses:[],mails:[]});return x};
+  for(const a of D.att)if(!a.off&&((a.teacherId===tid&&a.teacherCame)||isSub(a,tid)))get(a.date).ses.push(a);
+  for(const m of D.mail)if(mailTeacher(m)?.id===tid)for(const h of mailHours(m))get(h.date).mails.push({m,...h});
+  for(const o of D.tday)if(o.teacherId===tid)get(o.date).own=o;
+  const first=ratesOf(t)[0]?.from;
+  for(const x of days.values()){
+    const rt=rateOn(t,x.date);x.classHours=x.ses.reduce((n,a)=>n+attHours(a),0);x.mails.sort((a,b)=>b.m.at-a.m.at);   // a newer email for the same day replaces the older one
+    const mail=x.mails[0];
+    if(x.own)Object.assign(x,{src:'own',t:num(x.own.t),a:num(x.own.a),rt:num(x.own.rt),ra:num(x.own.ra),newer:!!mail&&mail.m.at>(x.own.at||0)});
+    else if(mail)Object.assign(x,{src:'mail',t:mail.t,a:mail.a,rt:num(rt?.t),ra:num(rt?.a)});
+    else Object.assign(x,{src:first&&x.date>=first?'class':'old',t:x.classHours,a:0,rt:num(rt?.t),ra:num(rt?.a)});   // old = before hourly pay: pay per class, as it was
+    x.sum=x.src==='old'?x.ses.reduce((n,a)=>n+(+sesRate(a,tid)||0),0):Math.round((x.t*x.rt+x.a*x.ra)*100)/100;
+    x.noRate=(x.src==='mail'||x.src==='class')&&!!(x.t&&!x.rt||x.a&&!x.ra)}
+  return [...days.values()].sort((a,b)=>b.date.localeCompare(a.date))}
+function teacherStats(tid){const ses=D.att.filter(a=>!a.off&&((a.teacherId===tid&&a.teacherCame)||isSub(a,tid))).sort((a,b)=>b.date.localeCompare(a.date));
+  const days=teacherDays(tid),earned=days.reduce((n,x)=>n+x.sum,0),paid=D.tpay.filter(p=>p.teacherId===tid).reduce((s,p)=>s+(+p.amount||0),0);
+  return{ses,days,earned,paid,owed:Math.round((earned-paid)*100)/100}}
+const SRC={own:'Changed by you',mail:'From her email',class:'From classes',old:'Pay per class'};
+const dayLine=x=>x.src==='old'?plural(x.ses.length,'class'):[x.t?`${fmtH(x.t)} teaching × ${money(x.rt)}`:'',x.a?`${fmtH(x.a)} assistant × ${money(x.ra)}`:''].filter(Boolean).join(' + ')||'0 h';
 
 /* ============ Reminders ============ */
 // type: att | todo | pay | waiver | backup
@@ -460,6 +526,8 @@ function getReminders(){
     if(uc.length)r.push({type:'pay',text:`${plural(uc.length,'girl')} still to pay for ${fmtMonth(m).split(' ')[0]}`,sub:'Girls usually pay at the end of the month',act:`go({tab:'today',page:'payments',month:'${m}'})`})}
   const nw=activeStudents().filter(missingWaiver);
   if(nw.length)r.push({type:'waiver',text:`${plural(nw.length,'girl')} without a liability waiver`,sub:esc(nw.slice(0,3).map(x=>x.name).join(', '))+(nw.length>3?'…':''),act:`openWaivers()`});
+  const toCheck=D.mail.filter(mailProblem).length;
+  if(toCheck)r.push({type:'hours',text:`${plural(toCheck,'hours email')} to check`,sub:`The app needs your help to read ${toCheck===1?'it':'them'}`,act:`go({tab:'today',page:'teacherpay'})`});
   const hasData=D.students.length+D.todos.length+D.classes.length>0;
   if(session){const old=[...pendingOps.values()].reduce((a,o)=>{const t=+o.t;return Number.isFinite(t)&&t>0?Math.min(a,t):a},Infinity);   // changes not in the cloud for over a day
     if(pendingOps.size&&nowMs()-old>864e5)r.push({type:'sync',text:`${plural(pendingOps.size,'change')} haven't reached the cloud since ${fmtDate(iso(new Date(old)))}`,sub:syncState.status==='error'?esc(syncState.error):'Open Cloud sync and tap Sync now',act:`go({tab:'today',page:'cloud'})`})}
@@ -467,8 +535,8 @@ function getReminders(){
   if(hasData&&(!s.lastBackup||(Date.now()-s.lastBackup)>bkDays*864e5))r.push({type:'backup',text:'Back up your data',sub:s.lastBackup?'Last backup '+fmtDate(iso(new Date(s.lastBackup))):'Not backed up yet',act:`go({tab:'today',page:'backup'})`});
   return r;
 }
-const REM_COLOR={sync:'var(--bad)',att:'var(--acc)',todo:'#C98A0C',pay:'var(--bad)',waiver:'var(--bad)',backup:'var(--faint)'};
-const REM_ICON={sync:'cloud',att:'list',todo:'todo',pay:'money',waiver:'file',backup:'cloud'};
+const REM_COLOR={sync:'var(--bad)',att:'var(--acc)',todo:'#C98A0C',pay:'var(--bad)',waiver:'var(--bad)',hours:'#C98A0C',backup:'var(--faint)'};
+const REM_ICON={sync:'cloud',att:'list',todo:'todo',pay:'money',waiver:'file',hours:'money',backup:'cloud'};
 const remRows=list=>list.map(x=>`<button class="r" onclick="${x.act}"><span class="ric" style="--rc:${REM_COLOR[x.type]==='var(--faint)'?'#8D8697':REM_COLOR[x.type]}">${I[REM_ICON[x.type]]}</span><div class="grow"><div class="t">${x.text}</div>${x.sub?`<div class="m" dir="auto">${x.sub}</div>`:''}</div><span class="chev">${I.chev}</span></button>`).join('');
 const YAY=`<div class="calm"><div class="big">🎉</div><div class="t">Yay, all done for today – no reminders!</div></div>`;
 
@@ -492,7 +560,7 @@ function render(){
   revokeURLs();
   const v=view;let h='';
   const pages={print:()=>pagePrint(v.classId,v.date,v.weeks),class:()=>pageClass(v.id),att:()=>pageAtt(v.classId,v.date),payments:()=>pagePayments(v.month||monthOf(today())),bydate:()=>pageByDate(v.date||today()),
-    docs:pageDocs,locations:pageLocations,teacherpay:pageTeacherPay,backup:pageBackup,notify:pageNotify,more:pageMore};
+    docs:pageDocs,locations:pageLocations,teacherpay:pageTeacherPay,mailsetup:pageMailSetup,backup:pageBackup,notify:pageNotify,more:pageMore};
   if(ui.newPass&&session){$('#main').innerHTML=pageNewPass();$('#nav').innerHTML='';return}
   if(needLogin()){$('#main').innerHTML=pageLogin();$('#nav').innerHTML='';return}
   pages.cloud=pageCloud;
@@ -511,7 +579,7 @@ const sec=(label,inner)=>`<div class="sec">${label?`<div class="lbl">${label}</d
 function classRow(c,date){
   const t=tea(c.teacherId),n=studentsOf(c.id).length,a=date?attOf(c.id,date):null;
   let right=`<span class="chev">${I.chev}</span>`;
-  if(date)right=a?`<span class="okt">✓ ${a.present.length}/${n}</span>`:(c.end<=nowHM()||date<today()?`<span class="link">Attendance</span>`:`<span class="chev">${I.chev}</span>`);
+  if(date)right=a?.off?`<span class="mt">Didn't happen</span>`:a?`<span class="okt">✓ ${a.present.length}/${n}</span>`:(c.end<=nowHM()||date<today()?`<span class="link">Attendance</span>`:`<span class="chev">${I.chev}</span>`);
   const click=date?`openAtt('${c.id}','${date}')`:`go({tab:'classes',page:'class',id:'${c.id}'})`;
   return `<button class="r" onclick="${click}"><span class="tchip" style="--lc:${LOC_COLOR[c.location]||'var(--acc)'}">${c.start}</span><div class="grow"><div class="t" dir="auto">${esc(c.name)}</div>
     <div class="m">${dot(c.location)} ${esc(c.location)}${t?' · '+esc(t.name):''} · ${plural(n,'girl')}</div></div>${right}</button>`;
@@ -688,7 +756,7 @@ function pageClasses(){
   else for(let d=0;d<7;d++){const date=addDays(ws,d),g=list.filter(c=>c.day===d).sort(sortClasses);
     h+=`<div class="day ${date===t?'today':''} ${date<t?'past':''}"><div class="dcol"><div class="dn">${DAYS[d].slice(0,3)}</div><div class="dd">${parse(date).getDate()}</div></div><div class="dlist">`+
      (g.length?g.map(c=>{const a=attOf(c.id,date),tc=tea(c.teacherId);
-       const st=a?`<button class="okt" onclick="event.stopPropagation();openAtt('${c.id}','${date}')">✓ ${a.present.length}</button>`
+       const st=a?.off?`<button class="mt" onclick="event.stopPropagation();openAtt('${c.id}','${date}')">Off</button>`:a?`<button class="okt" onclick="event.stopPropagation();openAtt('${c.id}','${date}')">✓ ${a.present.length}</button>`
          :(date<t||(date===t&&c.end<=hm))?`<button class="link" style="font-size:14px" onclick="event.stopPropagation();openAtt('${c.id}','${date}')">Attendance</button>`:'';
        return `<div class="wrow" role="button" onclick="go({tab:'classes',page:'class',id:'${c.id}'})"><span class="tchip" style="--lc:${LOC_COLOR[c.location]||'var(--acc)'}">${c.start}</span><span class="grow"><span class="t" dir="auto">${esc(c.name)}</span>
          <span class="m">${dot(c.location)} ${esc(c.location)}${tc?' · '+esc(tc.name.split(' ')[0]):''}</span>${st?`<span class="wst">${st}</span>`:''}</span>
@@ -710,7 +778,7 @@ function pageClass(id){
      <button class="link" onclick="moveStudent('${s.id}','${id}')">Move</button></div>`).join('')+
      `<button class="addrow" onclick="editStudent(null,'${id}')">${I.plus}Add a girl</button>`+
      (st.length?`<button class="addrow" style="color:var(--mute)" onclick="moveStudent('ALL:${id}')">Move all girls to another group</button>`:''));
-  if(hist.length)h+=sec('Past classes',hist.map(a=>`<button class="r" onclick="openAtt('${id}','${a.date}')"><div class="grow">${fmtLong(a.date)}</div><span class="mt">${a.present.length} came</span><span class="chev">${I.chev}</span></button>`).join(''));
+  if(hist.length)h+=sec('Past classes',hist.map(a=>`<button class="r" onclick="openAtt('${id}','${a.date}')"><div class="grow">${fmtLong(a.date)}</div><span class="mt">${a.off?"Didn't happen":a.present.length+' came'}</span><span class="chev">${I.chev}</span></button>`).join(''));
   h+=`<div style="margin:28px 0 12px"><button class="btn danger" onclick="delClass('${id}')">Delete class</button></div>`;
   return h;
 }
@@ -784,6 +852,8 @@ function pageAtt(cid,date){
   h+=`<div class="card topcard"><label class="r" style="position:relative"><div class="grow"><div class="t">${fmtLong(date)}</div><div class="m">Tap to change the date</div></div><span class="chev">${I.chev}</span>
      <input type="date" value="${date}" style="position:absolute;inset:0;opacity:0" onchange="if(this.value){view.date=this.value;history.replaceState(view,'');render()}"></label>`;
   h+=planRow(cid,date);
+  h+=`<button class="switchrow" onclick="toggleOff('${cid}','${date}')"><span>Class didn't happen</span><span class="sw ${a?.off?'on':''}"></span></button>`;
+  if(a?.off)return h+`<div class="m" style="padding:12px 0">This class isn't counted in anyone's paid hours, and there's no attendance to take.</div></div><div class="btns"><button class="btn" onclick="back()">Done</button></div>`;
   if(t)h+=`<button class="switchrow" onclick="toggleTeacher('${cid}','${date}')"><span>${esc(t.name)} taught</span><span class="sw ${!a||a.teacherCame?'on':''}"></span></button>`;
   if(t&&a&&!a.teacherCame){const others=[...D.teachers].filter(x=>x.id!==t.id).sort(byName);
     h+=`<div class="subbox"><label class="f">Who taught instead?</label><div class="pills">${others.map(x=>`<button class="pill ${a.subId===x.id?'on':''}" onclick="setSub('${cid}','${date}','${x.id}')" dir="auto">${esc(x.name)}</button>`).join('')}
@@ -800,7 +870,9 @@ function pageAtt(cid,date){
   h+=`<div class="btns"><button class="btn" onclick="finishAtt('${cid}','${date}')">Done</button></div>`;
   return h;
 }
-function ensureAtt(cid,date){let a=attOf(cid,date);if(!a){const c=cls(cid),t=tea(c.teacherId);a={id:cid+'|'+date,classId:cid,date,present:[],teacherId:c.teacherId||'',teacherCame:!!c.teacherId,rate:t?.rate??''};}return a}
+function ensureAtt(cid,date){let a=attOf(cid,date);if(!a){const c=cls(cid),t=tea(c.teacherId);a={id:cid+'|'+date,classId:cid,date,present:[],teacherId:c.teacherId||'',teacherCame:!!c.teacherId,rate:t?.rate??'',hrs:hoursBetween(c.start,c.end)};}return a}
+/* the class didn't happen: no attendance to take, and nobody is paid for it */
+async function toggleOff(cid,date){const a=ensureAtt(cid,date);a.off=!a.off;await put('att',a);render();toast(a.off?'Marked: class didn\'t happen':'Class happened')}
 /* each girl's tick carries the time it was set, so two phones taking the same attendance are merged girl by girl */
 function setMark(a,sid,on){a.marks=a.marks||Object.fromEntries((a.present||[]).map(x=>[x,[1,0]]));a.marks[sid]=[on?1:0,nowMs()];
   a.present=Object.keys(a.marks).filter(k=>a.marks[k][0])}
@@ -923,14 +995,131 @@ function inactiveList(){
   return h+`<button class="btn ghost" style="margin:24px 0 90px" onclick="dlCSV('girls-not-active-${today()}.csv',studentRows(inactiveStudents()));toast('List downloaded')">${I.down}Download Excel of inactive girls</button>`}
 function teacherList(){
   const ts=[...D.teachers].sort(byName);
-  return `<button class="btn ghost" style="margin-top:14px;color:var(--acc)" onclick="editTeacher()">${I.plus}Add a teacher</button>`+
-    sec('',ts.length?ts.map(t=>{const st=teacherStats(t.id);return`<button class="r" onclick="editTeacher('${t.id}')"><div class="grow"><div class="t" dir="auto">${esc(t.name)}</div><div class="m">${plural(st.ses.length,'class')} taught${t.rate?' · '+money(t.rate)+' each':''}</div>${t.notes?`<div class="m" dir="auto" style="color:var(--ink)">${esc(t.notes)}</div>`:''}</div>
+  return `<button class="btn ghost" style="margin-top:14px;color:var(--acc)" onclick="editTeacher()">${I.plus}Add a teacher</button>`+mailCard()+
+    sec('',ts.length?ts.map(t=>{const st=teacherStats(t.id);return`<button class="r" onclick="editTeacher('${t.id}')"><div class="grow"><div class="t" dir="auto">${esc(t.name)}</div><div class="m">${(x=>x?`${money(x.t)} teaching · ${money(x.a)} assistant, per hour`:`${plural(st.ses.length,'class')} taught${t.rate?' · '+money(t.rate)+' each':''}`)(rateOn(t,today()))}</div>${t.notes?`<div class="m" dir="auto" style="color:var(--ink)">${esc(t.notes)}</div>`:''}</div>
       ${st.owed>0?`<span class="badt">Owe ${money(st.owed)}</span>`:`<span class="okt">Paid up</span>`}</button>`}).join(''):`<div class="empty">No teachers yet. Tap + to add one.</div>`)+
     (ts.length?`<button class="btn ghost" style="margin:24px 0 90px" onclick="exportTeacherList()">${I.down}Download Excel of teachers</button>`:'')+`<button class="fab" onclick="editTeacher()">${I.plus}</button>`}
 function pageTeacherPay(){
   const owed=D.teachers.reduce((t,x)=>t+Math.max(0,teacherStats(x.id).owed),0);
-  return backHeader('Teacher pay','Classes taught and what I owe')+
-    (D.teachers.length?`<div class="stats"><div><b style="color:${owed>0?'var(--bad)':'var(--ok)'}">${money(owed)}</b><span>I owe in total</span></div><div><b>${D.teachers.length}</b><span>teachers</span></div></div>`:'')+teacherList()}
+  const late=getReminders().filter(r=>r.type==='att').length;
+  return backHeader('Teacher pay','Hours and what I owe')+
+    (D.teachers.length?`<div class="stats"><div><b style="color:${owed>0?'var(--bad)':'var(--ok)'}">${money(owed)}</b><span>I owe in total</span></div><div><b>${D.teachers.length}</b><span>teachers</span></div></div>`:'')+
+    (late?`<div class="m" style="margin:14px 2px 0">${plural(late,'class')} without attendance ${late===1?"isn't":"aren't"} counted yet. Take attendance, or mark that the class didn't happen.</div>`:'')+teacherList()}
+/* hours that teachers sent by email */
+function mailCard(){const bad=D.mail.filter(mailProblem).sort((a,b)=>b.at-a.at);
+  return (bad.length?sec('Emails to check',bad.map(m=>`<button class="r" onclick="openMail('${esc(m.id)}')"><div class="grow"><div class="t" dir="auto">${esc(mailTeacher(m)?.name||m.name||m.from)}</div><div class="m">${fmtDate(iso(new Date(m.at)))} · ${mailProblem(m)==='who'?'No teacher has this email address':"Couldn't read the hours"}</div></div><span class="chev">${I.chev}</span></button>`).join('')):'')+
+    sec('',`<button class="r" onclick="go({tab:view.tab,page:'mailsetup'})"><span style="color:var(--acc)">${I.cloud}</span><div class="grow"><div class="t">Hours by email</div><div class="m">${D.mail.length?plural(D.mail.length,'email')+' received':'Teachers email their hours, the app works out the pay'}</div></div><span class="chev">${I.chev}</span></button>`)}
+function openMail(id){const m=D.mail.find(x=>x.id===id);if(!m)return;const t=mailTeacher(m),p=mailProblem(m),l=mailHours(m),e=esc(m.id);
+  openSheet(`<h3>Hours email</h3><div class="sub">${esc(m.from)} · ${fmtLong(iso(new Date(m.at)))}</div>
+   <div class="confirm" dir="auto" style="white-space:pre-wrap;word-break:break-word"><b>${esc(m.subject)}</b>\n${esc(String(m.text||'').trim().slice(0,600))}</div>
+   ${!t?`<label class="f">Who sent this? The app will remember.</label><div class="pills">${[...D.teachers].sort(byName).map(x=>`<button class="pill" dir="auto" onclick="setMailTeacher('${e}','${x.id}')">${esc(x.name)}</button>`).join('')||'<div class="m">Add a teacher first.</div>'}</div>`
+     :p==='read'?`<div class="m" style="margin-top:12px">The app couldn't read the hours. Fill them in yourself.</div><button class="btn" style="margin-top:10px" onclick="fillMail('${e}')">Fill in her hours</button>`
+     :`<div class="m" style="margin-top:12px">${esc(t.name)}: ${l.map(h=>`${fmtDate(h.date)} – ${hoursText(h)}`).join('<br>')||'filled in by you'}</div>`}
+   <div class="btns"><button class="btn danger" onclick="delMail('${e}')">Delete</button><button class="btn ghost" onclick="closeSheet()">Close</button></div>`)}
+async function setMailTeacher(id,tid){const m=D.mail.find(x=>x.id===id),t=tea(tid);t.mails=[...new Set([...(t.mails||[]),normMail(m.from)])];await put('teachers',t);render();openMail(id);toast('Saved')}
+function fillMail(id){const m=D.mail.find(x=>x.id===id);editDay(mailTeacher(m).id,iso(new Date(m.at)),id)}
+async function delMail(id){if(!confirm('Delete this email from the app? (It stays in your Gmail.)'))return;startUndo('mail');await del('mail',id);closeSheet();render();offerUndo('Email deleted')}
+/* one day of one teacher: see how it was worked out, and change it */
+function editDay(tid,date,mailId){const t=tea(tid),x=teacherDays(tid).find(d=>d.date===date),rt=rateOn(t,date||today());
+  const v=x||{t:0,a:0,rt:num(rt?.t),ra:num(rt?.a)};
+  const box=(i,label,val)=>`<div><label class="f">${label}</label><input id="${i}" type="number" step="any" min="0" inputmode="decimal" class="in" value="${val||''}" oninput="daySum()"></div>`;
+  openSheet(`<h3 dir="auto">${esc(t.name)}</h3><div class="sub">${date?fmtLong(date):'Add hours for a day'}</div>
+   ${date?'':`<label class="f">Day</label><input id="edDate" type="date" class="in" value="${today()}">`}
+   ${x?`<div class="confirm"><div class="t">${SRC[x.src]}: ${money(x.sum)}</div><div class="m">${dayLine(x)}</div>
+     ${x.mails.length?`<div class="m" style="margin-top:8px" dir="auto">Her email: ${hoursText(x.mails[0])} – “${esc(String(x.mails[0].m.text||x.mails[0].m.subject||'').trim().slice(0,120))}”${x.newer?' <b>(arrived after your change)</b>':''}</div>`:''}
+     ${x.ses.length?`<div class="m" style="margin-top:8px">Classes that day: ${x.ses.map(a=>`<span dir="auto">${esc(cls(a.classId)?.name||'Class')}</span> ${fmtH(attHours(a))}`).join(', ')}</div>`:''}</div>`:''}
+   <div class="grid2">${box('edT','Teaching hours',v.t)}${box('edRT','₪ per hour',v.rt)}</div>
+   <div class="grid2">${box('edA','Assistant hours',v.a)}${box('edRA','₪ per hour',v.ra)}</div>
+   <div class="pills" style="margin-top:12px"><button class="pill" onclick="dayRole('edT','edA')">All as assistant</button><button class="pill" onclick="dayRole('edA','edT')">All as teaching</button></div>
+   <label class="f">Note (optional)</label><input id="edNote" class="in" dir="auto" value="${esc(x?.own?.note||'')}">
+   <div class="stats" style="margin-top:14px"><div><b id="edSum"></b><span>for this day</span></div></div>
+   <div class="btns">${x?.own?`<button class="btn ghost" onclick="resetDay('${tid}','${date}')">Undo my change</button>`:`<button class="btn ghost" onclick="editTeacher('${tid}')">Cancel</button>`}<button class="btn" onclick="saveDay('${tid}','${date||''}','${esc(mailId||'')}')">Save</button></div>`);
+  daySum()}
+function daySum(){$('#edSum').textContent=money(num($('#edT').value)*num($('#edRT').value)+num($('#edA').value)*num($('#edRA').value))}
+function dayRole(from,to){const n=num($('#'+from).value)+num($('#'+to).value);$('#'+to).value=n||'';$('#'+from).value='';daySum()}
+async function saveDay(tid,date,mailId){const d=date||$('#edDate').value;if(!d)return;
+  if(!date&&teacherDays(tid).some(x=>x.date===d)&&!confirm('This day already has hours. Replace them with these?'))return;
+  const t=num($('#edT').value),a=num($('#edA').value);if(t<0||a<0||t+a>24){alert('The hours for one day must be between 0 and 24.');return}
+  await put('tday',{id:tid+'|'+d,teacherId:tid,date:d,t,a,rt:num($('#edRT').value),ra:num($('#edRA').value),note:$('#edNote').value.trim(),at:Date.now()});
+  const m=mailId&&D.mail.find(x=>x.id===mailId);if(m){m.ok=true;await put('mail',m)}
+  render();editTeacher(tid);toast('Saved')}
+async function resetDay(tid,date){await del('tday',tid+'|'+date);for(const m of D.mail)if(m.ok&&mailTeacher(m)?.id===tid&&iso(new Date(m.at))===date){m.ok=false;await put('mail',m)}
+  render();editTeacher(tid);toast("Back to the app's calculation")}
+const dayRows=(tid,days)=>days.map(x=>`<button class="r" onclick="editDay('${tid}','${x.date}')"><div class="grow"><div class="t">${fmtDate(x.date)}</div><div class="m">${dayLine(x)}</div><div class="m">${SRC[x.src]}${x.newer?' · new email since':''}${x.noRate?' · <span style="color:var(--bad)">set her hourly pay</span>':''}</div></div><b>${money(x.sum)}</b><span class="chev">${I.chev}</span></button>`).join('');
+function moreDays(tid){$('#dayList').innerHTML=dayRows(tid,teacherDays(tid))}
+/* "Hours by email": the subject, and the two pieces to paste (database + Gmail) */
+function pageMailSetup(){const last=[...D.mail].sort((a,b)=>b.at-a.at);
+  return backHeader('Hours by email',last.length?'Last one: '+fmtDate(iso(new Date(last[0].at))):'Set up once, on a computer')+
+   sec('What teachers send',`<div class="m" style="margin:6px 0 10px">An email to your Gmail, from the address saved in her details, with this subject:</div>
+     <input id="msSubj" class="in" dir="auto" value="${esc(mailSubject())}" onchange="setMailSubject(this.value)">
+     <div class="m" style="margin:12px 0 4px;line-height:1.6">In the email she writes her hours for the day:<br>• <b>5</b> – five teaching hours today<br>• <b>3 teaching, 2 assistant</b><br>• <b>16:00-19:00</b><br>• <b>28/12: 4 hours</b> – for another day<br>A second email for the same day replaces the first.</div>`)+
+   sec('Set up',session?`<div class="m" style="margin:6px 0 10px;line-height:1.6"><b>1.</b> Supabase → SQL Editor → New query: paste this and press Run.</div><button class="btn ghost" onclick="copyText(MAIL_SQL)">Copy the database part</button>
+     <div class="m" style="margin:18px 0 10px;line-height:1.6"><b>2.</b> Check that it works:</div><button class="btn ghost" onclick="checkMail()">Check</button>
+     <div class="m" style="margin:18px 0 10px;line-height:1.6"><b>3.</b> Open <b>script.google.com</b> with your Gmail account → New project. Delete what's there, paste this, save, choose <b>setup</b> and press Run. Allow it when Google asks.</div><button class="btn ghost" onclick="copyMailScript()">Copy the Gmail part</button>
+     <div class="m" style="margin-top:12px">The Gmail part contains a private code – don't share it. If you change the subject, copy the Gmail part again.</div>`:'<div class="m" style="margin:6px 0">Sign in first (☰ → Cloud sync).</div>')+
+   (last.length?sec('Emails received',last.slice(0,30).map(m=>`<button class="r" onclick="openMail('${esc(m.id)}')"><div class="grow"><div class="t" dir="auto">${esc(mailTeacher(m)?.name||m.from)}</div><div class="m">${fmtDate(iso(new Date(m.at)))} · ${mailHours(m).map(h=>fmtH(h.t+h.a)).join(', ')||'not clear'}</div></div><span class="chev">${I.chev}</span></button>`).join('')):'')}
+async function setMailSubject(v){v=v.trim().replace(/["\\]/g,'');if(v.length<3){toast('Use at least 3 letters');render();return}S().mailSubject=v;await saveS();render();toast('Saved · copy the Gmail part again')}
+async function copyText(t){try{await navigator.clipboard.writeText(t);toast('Copied')}catch(e){openSheet(`<h3>Copy this</h3><textarea class="in" rows="14" readonly onfocus="this.select()">${esc(t)}</textarea>`)}}
+async function mailToken(){const s=S();if(!/^[0-9a-f]{48}$/.test(s.mailToken||'')){s.mailToken=[...crypto.getRandomValues(new Uint8Array(24))].map(x=>x.toString(16).padStart(2,'0')).join('');await saveS();scheduleSync(100)}return s.mailToken}
+async function checkMail(){const tk=await mailToken();await syncNow();
+  try{await api('/rest/v1/rpc/add_hours_mail',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({token:tk,mails:[]})});toast('✓ The database part works')}
+  catch(e){alert(e.status===404?'The database part isn\'t there yet. Do step 1 first.':/wrong code/.test(e.message)?'Almost – wait a few seconds for Cloud sync, then press Check again.':'It doesn\'t work yet: '+plainError(e))}}
+const MAIL_SQL=`-- Active Gymnastics: lets the Gmail script add teachers' hours emails. Safe to run again.
+-- It can only ADD emails, and only with the private code that the app made.
+create or replace function public.add_hours_mail(token text, mails jsonb)
+returns integer language plpgsql security definer set search_path = '' as $$
+declare uid uuid; n integer;
+begin
+  if token is null or length(token) < 40 then raise exception 'wrong code'; end if;
+  select r.user_id into uid from public.records r
+   where r.store = 'settings' and r.id = 'main' and not r.deleted and r.data ->> 'mailToken' = token limit 1;
+  if uid is null then raise exception 'wrong code'; end if;
+  insert into public.records (user_id, store, id, data, updated)
+  select uid, 'mail', left(m ->> 'id', 80),
+         jsonb_build_object('id', left(m ->> 'id', 80), 'from', left(m ->> 'from', 200), 'name', left(m ->> 'name', 200),
+                            'subject', left(m ->> 'subject', 200), 'text', left(m ->> 'text', 2000), 'at', (m ->> 'at')::bigint),
+         (extract(epoch from clock_timestamp()) * 1000)::bigint
+    from jsonb_array_elements(mails) with ordinality as e(m, i)
+   where i <= 100 and m ->> 'id' ~ '^[A-Za-z0-9_-]+$'
+  on conflict (user_id, store, id) do nothing;
+  get diagnostics n = row_count;
+  return n;
+end $$;
+revoke all on function public.add_hours_mail(text, jsonb) from public;
+grant execute on function public.add_hours_mail(text, jsonb) to anon, authenticated;`;
+const mailScript=tk=>`// Active Gymnastics: passes on emails whose subject starts with the words below. Nothing else is sent anywhere.
+var SUBJECT = ${JSON.stringify(mailSubject())};
+var URL = ${JSON.stringify(CLOUD.url)};
+var KEY = ${JSON.stringify(CLOUD.key)};
+var CODE = ${JSON.stringify(tk)};   // private - don't share
+
+// Run this once. After that it checks by itself every 10 minutes.
+function setup() {
+  ScriptApp.getProjectTriggers().forEach(function (t) { ScriptApp.deleteTrigger(t); });
+  ScriptApp.newTrigger('checkHours').timeBased().everyMinutes(10).create();
+  checkHours();
+}
+
+function checkHours() {
+  var me = Session.getEffectiveUser().getEmail().toLowerCase(), list = [], since = Date.now() - 14 * 864e5;
+  GmailApp.search('subject:"' + SUBJECT + '" newer_than:14d', 0, 100).forEach(function (thread) {
+    thread.getMessages().forEach(function (m) {
+      var subject = m.getSubject() || '', plain = subject.replace(/^(\\s*(re|fwd?)\\s*:)+\\s*/i, ''), from = m.getFrom();
+      var mail = (from.match(/<([^>]+)>/) || [null, from])[1].trim().toLowerCase();
+      if (plain.toLowerCase().indexOf(SUBJECT.toLowerCase()) !== 0 || m.getDate().getTime() < since || m.isDraft() || m.isInTrash()) return;
+      if (mail === me && plain !== subject) return;   // your own replies
+      list.push({ id: m.getId(), from: mail, name: from.replace(/<.*/, '').replace(/"/g, '').trim(), subject: subject, text: m.getPlainBody().slice(0, 2000), at: m.getDate().getTime() });
+    });
+  });
+  for (var i = 0; i < list.length; i += 50) {
+    var r = UrlFetchApp.fetch(URL + '/rest/v1/rpc/add_hours_mail', { method: 'post', contentType: 'application/json', headers: { apikey: KEY },
+      payload: JSON.stringify({ token: CODE, mails: list.slice(i, i + 50) }), muteHttpExceptions: true });
+    if (r.getResponseCode() >= 300) throw new Error('The app did not accept the emails: ' + r.getContentText());
+  }
+  Logger.log(list.length + ' hours emails found');
+}
+`;
+async function copyMailScript(){const tk=await mailToken();await copyText(mailScript(tk))}
 function editStudent(id,presetClass){
   const s=id?stu(id):{name:'',phone:'',email:'',parent:'',classIds:presetClass?[presetClass]:[],waiver:false,notes:''};
   const inp=(i,label,v,type='text')=>`<div><label class="f">${label}</label><input id="${i}" type="${type}" class="in" ${type==='text'?'dir="auto"':''} value="${esc(v)}"></div>`;
@@ -976,25 +1165,31 @@ async function delStudent(id){if(!confirm(`Delete ${stu(id).name}?\n\nHer detail
   for(const a of D.att.filter(a=>a.present.includes(id))){setMark(a,id,false);await put('att',a)}
   await del('students',id);closeSheet();offerUndo('Girl deleted')}
 function editTeacher(id){
-  const t=id?tea(id):{name:'',phone:'',email:'',rate:'',notes:'',birthday:''};const st=id?teacherStats(id):null;
+  const t=id?tea(id):{name:'',phone:'',email:'',rate:'',notes:'',birthday:''};const st=id?teacherStats(id):null,rl=ratesOf(t).reverse(),cur=rl[0];
   const pays=id?D.tpay.filter(p=>p.teacherId===id).sort((a,b)=>b.date.localeCompare(a.date)):[];
   let h=`<h3>${id?esc(t.name):'New teacher'}</h3>`;
-  if(st)h+=`<div class="stats"><div><b>${st.ses.length}</b><span>classes</span></div><div><b>${money(st.paid)}</b><span>paid</span></div><div><b style="color:${st.owed>0?'var(--bad)':'var(--ok)'}">${money(st.owed)}</b><span>I owe</span></div></div>
+  if(st)h+=`<div class="stats"><div><b>${money(st.earned)}</b><span>earned</span></div><div><b>${money(st.paid)}</b><span>paid</span></div><div><b style="color:${st.owed>0?'var(--bad)':'var(--ok)'}">${money(st.owed)}</b><span>I owe</span></div></div>
     <div class="grid2" style="margin-top:14px"><input id="tpAmt" placeholder="Amount ₪" type="number" inputmode="decimal" class="in" value="${st.owed>0?st.owed:''}"><select id="tpMethod" class="in">${METHODS.map(m=>`<option>${m}</option>`).join('')}</select></div>
     <input id="tpNote" class="in" style="margin-top:10px" dir="auto" placeholder="Note (optional) – e.g. November, bonus…">
-    <button class="btn" style="margin-top:10px" onclick="payTeacher('${id}')">Pay ${esc(t.name.split(' ')[0])}</button>`;
+    <button class="btn" style="margin-top:10px" onclick="payTeacher('${id}')">Pay ${esc(t.name.split(' ')[0])}</button>`+
+    sec('Hours and pay · tap a day to change it',`<div id="dayList">${dayRows(id,st.days.slice(0,8))||'<div class="empty">No hours yet</div>'}${st.days.length>8?`<button class="addrow" onclick="moreDays('${id}')">See all ${st.days.length} days</button>`:''}</div><button class="addrow" onclick="editDay('${id}','')">+ Add hours for a day</button>`);
   h+=`<label class="f">Name</label><input id="tName" class="in" dir="auto" value="${esc(t.name)}">
-   <div class="grid2"><div><label class="f">Phone</label><input id="tPhone" type="tel" class="in" value="${esc(t.phone)}"></div><div><label class="f">Pay per class ₪</label><input id="tRate" type="number" inputmode="decimal" class="in" value="${esc(t.rate)}"></div></div>
-   <div class="grid2"><div><label class="f">Email</label><input id="tEmail" type="email" class="in" value="${esc(t.email)}"></div><div><label class="f">Birthday${ageOf(t.birthday)!==''?` · age ${ageOf(t.birthday)}`:''}</label><input id="tBirth" type="date" class="in" value="${esc(t.birthday)}"></div></div>
+   <div class="grid2"><div><label class="f">Phone</label><input id="tPhone" type="tel" class="in" value="${esc(t.phone)}"></div><div><label class="f">Birthday${ageOf(t.birthday)!==''?` · age ${ageOf(t.birthday)}`:''}</label><input id="tBirth" type="date" class="in" value="${esc(t.birthday)}"></div></div>
+   <label class="f">Email <span style="font-weight:400">· the one she sends her hours from</span></label><input id="tEmail" type="email" class="in" value="${esc(t.email)}">
+   <div class="grid2"><div><label class="f">₪ per teaching hour</label><input id="tHrT" type="number" step="any" min="0" inputmode="decimal" class="in" value="${esc(cur?.t)}"></div><div><label class="f">₪ per assistant hour</label><input id="tHrA" type="number" step="any" min="0" inputmode="decimal" class="in" value="${esc(cur?.a)}"></div></div>
+   <label class="f">${cur?'If you change the pay, it counts from':'Hourly pay counts from'}</label><input id="tFrom" type="date" class="in" value="${today()}">
+   ${rl.length?`<div class="m" style="margin-top:8px">${rl.map(x=>`From ${fmtDate(x.from)} ${x.from.slice(0,4)}: ${money(x.t)} teaching, ${money(x.a)} assistant <button class="mt" style="padding:4px 8px" aria-label="Remove" onclick="delRate('${id}','${x.from}')">✕</button>`).join('<br>')}</div>`:t.rate?`<div class="m" style="margin-top:8px">Until then she gets ${money(t.rate)} per class, as before.</div>`:''}
    <label class="f">Notes about her</label><textarea id="tNotes" class="in" rows="2" dir="auto" placeholder="Anything to remember about this teacher">${esc(t.notes)}</textarea>
    <div class="btns">${id?`<button class="btn danger" onclick="delTeacher('${id}')">Delete teacher</button>`:''}<button class="btn ${id?'ghost':''}" onclick="saveTeacher(${id?`'${id}'`:''})">Save</button></div>`;
-  if(st&&st.ses.length)h+=sec('Classes taught',st.ses.slice(0,30).map(a=>`<div class="r"><div class="grow">${fmtDate(a.date)} · <span dir="auto">${esc(cls(a.classId)?.name||'')}</span>${isSub(a,id)?` <span class="mt">(sub)</span>`:''}</div><span class="mt">${money(sesRate(a,id))}</span></div>`).join(''));
   if(pays.length)h+=sec('Payments',pays.map(p=>`<div class="r"><div class="grow">${fmtDate(p.date)} · ${esc(p.method)}${p.note?`<div class="m" dir="auto">“${esc(p.note)}”</div>`:''}</div><b>${money(p.amount)}</b><button class="mt" style="padding:8px" onclick="delTPay('${p.id}','${id}')">✕</button></div>`).join(''));
   openSheet(h);
 }
 async function saveTeacher(id){const name=$('#tName').value.trim();if(!name){$('#tName').focus();return}
-  const t=id?tea(id):{id:uid()};Object.assign(t,{name,phone:$('#tPhone').value.trim(),email:$('#tEmail').value.trim(),rate:$('#tRate').value,birthday:$('#tBirth').value,notes:$('#tNotes').value.trim()});
+  const t=id?tea(id):{id:uid()};Object.assign(t,{name,phone:$('#tPhone').value.trim(),email:$('#tEmail').value.trim(),birthday:$('#tBirth').value,notes:$('#tNotes').value.trim()});
+  const hT=$('#tHrT').value,hA=$('#tHrA').value,c=ratesOf(t).pop(),from=$('#tFrom').value||today();
+  if((hT!==''||hA!=='')&&(!c||num(hT)!==num(c.t)||num(hA)!==num(c.a)))t.rates=[...ratesOf(t).filter(x=>x.from<from),{from,t:num(hT),a:num(hA)}];   // the new pay counts from that day on
   await put('teachers',t);closeSheet();toast('Saved')}
+async function delRate(id,from){if(!confirm('Remove this pay? The days it covered are worked out again.'))return;const t=tea(id);t.rates=ratesOf(t).filter(x=>x.from!==from);await put('teachers',t);render();editTeacher(id)}
 async function delTeacher(id){const n=D.classes.filter(c=>c.teacherId===id).length;
   if(!confirm(`Delete ${tea(id).name}?${n?`\n\nThe ${plural(n,'class')} she teaches will have no teacher until you choose a new one.`:''}`))return;startUndo('teachers','classes');for(const c of D.classes.filter(c=>c.teacherId===id)){c.teacherId='';await put('classes',c)}await del('teachers',id);closeSheet();offerUndo('Teacher deleted')}
 async function payTeacher(id){const amt=+$('#tpAmt').value;if(!amt){$('#tpAmt').focus();return}
@@ -1185,7 +1380,7 @@ function pagePayments(m){
 function pageMore(){
   const items=[[I.money,'Payments',`${esc(PAY_LOCS.join(', ')||'Off')} – who paid`,`go({tab:'today',page:'payments',month:'${monthOf(today())}'})`],
    [I.pin,'Locations','Add, rename, colors, payments',`go({tab:'today',page:'locations'})`],
-   [I.users,'Teacher pay','Classes taught and what I owe',`go({tab:'today',page:'teacherpay'})`],
+   [I.users,'Teacher pay','Hours and what I owe',`go({tab:'today',page:'teacherpay'})`],
    [I.list,'Attendance sheet','Who came on any day',`go({tab:'today',page:'bydate',date:'${today()}'})`],
    [I.file,'Documents','Drills, steps, waivers',`go({tab:'today',page:'docs'})`],
    [I.bell,'Daily reminders',hasNotif?'Morning and afternoon notifications':'Morning and evening',`go({tab:'today',page:'notify'})`],
@@ -1202,7 +1397,7 @@ function pageByDate(date){
   if(!cl.length)h+=`<div class="empty">No classes on this day</div>`;
   for(const L of LOCS)for(const c of cl.filter(c=>c.location===L)){const a=attOf(c.id,date),pres=new Set(a?.present||[]),st=studentsOf(c.id),t=tea(a?.teacherId??c.teacherId);
     const came=[...pres].map(stu).filter(Boolean),missed=st.filter(s=>!pres.has(s.id));
-    h+=sec(`${dot(L)} ${esc(c.name)} · ${c.start}`,`<button class="r" onclick="openAtt('${c.id}','${date}')"><div class="grow">${a?
+    h+=sec(`${dot(L)} ${esc(c.name)} · ${c.start}`,`<button class="r" onclick="openAtt('${c.id}','${date}')"><div class="grow">${a?.off?`<span class="mt">Class didn't happen</span>`:a?
       `<div><span class="okt">Came ${came.length}</span> <span dir="auto">${esc(came.map(s=>s.name).join(', '))||'—'}</span></div>
        <div class="m" style="margin-top:4px">Absent ${missed.length}${missed.length?': <span dir="auto">'+esc(missed.map(s=>s.name).join(', '))+'</span>':''}</div>
        ${t?`<div class="m">${esc(t.name)} ${a.teacherCame?'taught':'was absent'+(a.subName?` – <span dir="auto">${esc(a.subName)}</span> taught instead`:'')}</div>`:''}`:`<span class="link">Take attendance</span>`}</div><span class="chev">${I.chev}</span></button>`)}
@@ -1304,17 +1499,17 @@ function studentRows(list){return [['Name','Status','Birthday','Age','Phone','Em
 function exportList(){const loc=ui.peopleLoc==='All'?'all':ui.peopleLoc.replace(' ','-');dlCSV(`girls-${loc}.csv`,studentRows(filteredStudents().sort((a,b)=>classNames(a).localeCompare(classNames(b))||byName(a,b))));toast('List downloaded')}
 function exportStudents(){dlCSV(`girls-${today()}.csv`,studentRows(D.students.filter(s=>!s.archived).sort(byName)))}
 function exportAttendance(){const rows=[['Date','Class','Location','Teacher','Teacher came','Taught instead','Girl','Came']];
-  for(const a of [...D.att].sort((x,y)=>x.date.localeCompare(y.date))){const c=cls(a.classId),t=tea(a.teacherId);const ids=new Set([...studentsOf(a.classId).map(s=>s.id),...a.present]);
+  for(const a of D.att.filter(a=>!a.off).sort((x,y)=>x.date.localeCompare(y.date))){const c=cls(a.classId),t=tea(a.teacherId);const ids=new Set([...studentsOf(a.classId).map(s=>s.id),...a.present]);
    for(const id of ids){const s=stu(id);if(s)rows.push([a.date,c?.name,c?.location,t?.name,a.teacherCame?'Yes':'No',a.teacherCame?'':(a.subName||''),s.name,a.present.includes(id)?'Yes':'No'])}}
   dlCSV(`attendance-${today()}.csv`,rows)}
 function exportPayments(m){dlCSV(`payments-${m}.csv`,[['Name','Class','Location','Paid','Amount','How','Date paid','Note'],...payStudents(m,PAY_LOCS.includes(view.loc)?view.loc:PAY_LOCS[0]).map(s=>{const p=payOf(s.id,m);return[s.name,classNames(s),locsOfStudent(s).join('; '),p?.partial?'Part':p?.paid?'Yes':'No',p?.amount,p?.method,p?.date,p?.note]})])}
 function exportAllPayments(){dlCSV(`payments-${today()}.csv`,[['Month','Name','Paid','Amount','How','Date paid','Note'],...[...D.pay].filter(p=>p.paid).sort((a,b)=>a.month.localeCompare(b.month)).map(p=>[p.month,stu(p.studentId)?.name,p.partial?'Part':'In full',p.amount,p.method,p.date,p.note])])}
-function exportTeacherList(){const rows=[['Name','Birthday','Age','Phone','Email','Pay per class','Teaches','Classes taught','Paid','I owe','Notes']];
+function exportTeacherList(){const rows=[['Name','Birthday','Age','Phone','Email','Teaching hour','Assistant hour','Pay per class (before)','Teaches','Classes taught','Paid','I owe','Notes']];
   for(const x of [...D.teachers].sort(byName)){const st=teacherStats(x.id),g=D.classes.filter(c=>c.teacherId===x.id).sort(sortClasses);
-    rows.push([x.name,x.birthday,ageOf(x.birthday),x.phone,x.email,x.rate,g.map(c=>`${c.name} (${c.location}, ${DAYS[c.day]} ${c.start})`).join('; '),st.ses.length,st.paid,Math.max(0,st.owed),x.notes])}
+    rows.push([x.name,x.birthday,ageOf(x.birthday),x.phone,x.email,rateOn(x,today())?.t,rateOn(x,today())?.a,x.rate,g.map(c=>`${c.name} (${c.location}, ${DAYS[c.day]} ${c.start})`).join('; '),st.ses.length,st.paid,Math.max(0,st.owed),x.notes])}
   dlCSV(`teachers-${today()}.csv`,rows);toast('List downloaded')}
-function exportTeachers(){const rows=[['Teacher','Date','Type','Class','Amount','Note']];
-  for(const t of D.teachers){const st=teacherStats(t.id);st.ses.forEach(a=>rows.push([t.name,a.date,isSub(a,t.id)?'Taught (sub)':'Taught',cls(a.classId)?.name,sesRate(a,t.id)]));D.tpay.filter(p=>p.teacherId===t.id).forEach(p=>rows.push([t.name,p.date,'Paid ('+p.method+')','',-p.amount,p.note]));rows.push([t.name,'','I OWE','',st.owed])}
+function exportTeachers(){const rows=[['Teacher','Date','Type','Classes','Teaching hours','Assistant hours','Amount','Note']];
+  for(const t of D.teachers){const st=teacherStats(t.id);st.days.forEach(x=>rows.push([t.name,x.date,SRC[x.src],x.ses.map(a=>(cls(a.classId)?.name||'')+(isSub(a,t.id)?' (sub)':'')).join('; '),x.t,x.a,x.sum,x.own?.note]));D.tpay.filter(p=>p.teacherId===t.id).forEach(p=>rows.push([t.name,p.date,'Paid ('+p.method+')','','','',-p.amount,p.note]));rows.push([t.name,'','I OWE','','','',st.owed])}
   dlCSV(`teacher-pay-${today()}.csv`,rows)}
 
 /* ============ Reminders: notifications + daily pop-up ============ */
@@ -1468,7 +1663,7 @@ async function pushOps(){
   if(bad.length){const [row,e]=bad[0],x=new Error(`The cloud refused ${plural(bad.length,'change')} (${bad.map(([r])=>itemName(r)).slice(0,3).join(', ')}). Everything else is synced.`);
     x.stuck=true;x.detail=bad.map(([r,er])=>`${r.store}/${r.id}: ${er.message}`).join(' || ').slice(0,600);console.warn('Sync refused',x.detail);throw x}
 }
-const STORE_NAME={students:'girl',teachers:'teacher',classes:'class',att:'attendance',pay:'payment',tpay:'teacher payment',todos:'to-do',docs:'file',settings:'settings',plans:'lesson plan'};
+const STORE_NAME={students:'girl',teachers:'teacher',classes:'class',att:'attendance',pay:'payment',tpay:'teacher payment',todos:'to-do',docs:'file',settings:'settings',plans:'lesson plan',tday:'teacher hours',mail:'hours email'};
 function itemName(row){const d=row.data||{},n=d.name||d.text||(row.store==='att'?(cls(d.classId)?.name||'')+' '+(d.date||''):'');return (STORE_NAME[row.store]||row.store)+(n?` “${String(n).slice(0,30)}”`:'')+(row.deleted?' (deleted)':'')}
 /* safeguard: shape every row exactly the way the cloud's table accepts it, whatever is on the phone */
 const enc=x=>{BAD_TEXT.lastIndex=0;return encodeURIComponent(cleanText(String(x)))};   // encodeURIComponent throws on broken characters
@@ -1708,7 +1903,7 @@ function signOut(){
   panel.addEventListener('touchend',end);panel.addEventListener('touchcancel',end)})();
 
 /* tapping a button twice quickly must not save twice */
-['addTodo','saveTodo','saveClass','saveStudent','saveTeacher','payTeacher','savePay','doImport','addDocs','savePlanNow','saveLoc','backupAll','restore'].forEach(n=>{
+['addTodo','saveTodo','saveClass','saveStudent','saveTeacher','payTeacher','saveDay','savePay','doImport','addDocs','savePlanNow','saveLoc','backupAll','restore'].forEach(n=>{
   const f=window[n];if(typeof f!=='function')return;let busy=false;
   window[n]=async function(...a){if(busy)return;busy=true;try{return await f.apply(this,a)}finally{busy=false}}});
 
